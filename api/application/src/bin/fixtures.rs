@@ -4,15 +4,17 @@
 //!   cargo run --bin fixtures -- --products 200000 # pour tester les perfs
 //!
 //! ⚠️ VIDE les tables du catalogue (categories, products, product_categories)
-//! avant de les remplir. Les users et les commandes ne sont pas touchés.
+//! avant de les remplir. Crée (ou réinitialise) l'admin contact@kdo-shop.fr /
+//! password. Les autres users et les commandes ne sont pas touchés.
 //!
 //! Génération déterministe (pas d'aléatoire) : mêmes données à chaque
 //! lancement. Insertions en masse avec `UNNEST`, par paquets, dans une seule
 //! transaction : quelques secondes même pour des centaines de milliers de
 //! produits.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
+use argon2::{Argon2, password_hash::PasswordHasher};
 use chrono::{Duration, Utc};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
@@ -103,6 +105,10 @@ elementum ultrices diam. Maecenas ligula massa, varius a, semper congue, euismod
 
 const BATCH_SIZE: usize = 10_000;
 
+/// Compte administrateur de dev (⚠️ mot de passe à ne jamais utiliser en production)
+const ADMIN_EMAIL: &str = "contact@kdo-shop.fr";
+const ADMIN_PASSWORD: &str = "password";
+
 /// Catégorie aplatie, prête à insérer
 struct FlatCategory {
     id: Uuid,
@@ -189,8 +195,18 @@ async fn main() {
         let mut standards = Vec::with_capacity(range.len());
         let mut discounts: Vec<Option<i32>> = Vec::with_capacity(range.len());
         let mut expirations = Vec::with_capacity(range.len());
-        // Liens produit ↔ catégories (dédoublonnés)
-        let mut links: HashSet<(Uuid, Uuid)> = HashSet::new();
+        // Liens produit ↔ catégorie (dédoublonnés) → hérité ou non
+        let mut links: HashMap<(Uuid, Uuid), bool> = HashMap::new();
+        let mut link = |category: &FlatCategory, product_id: Uuid| {
+            // Lien direct vers la catégorie feuille (prioritaire sur un lien hérité)…
+            links.insert((category.id, product_id), false);
+            // …et liens hérités vers tous ses ancêtres : la liste d'une catégorie
+            // parente montre ainsi aussi les produits de ses sous-catégories,
+            // sans requête récursive à la lecture.
+            for &ancestor in &category.ancestors {
+                links.entry((ancestor, product_id)).or_insert(true);
+            }
+        };
 
         for i in range.clone() {
             let id = Uuid::now_v7();
@@ -219,18 +235,10 @@ async fn main() {
             discounts.push(discount);
             expirations.push(expires_at);
 
-            // Lié à sa catégorie feuille ET à tous ses ancêtres : la liste d'une
-            // catégorie parente montre ainsi aussi les produits de ses
-            // sous-catégories, sans requête récursive à la lecture.
-            for &category_id in std::iter::once(&leaf.id).chain(&leaf.ancestors) {
-                links.insert((category_id, id));
-            }
+            link(leaf, id);
             // 1 produit sur 10 dans une seconde catégorie (ManyToMany)
             if i % 10 == 0 {
-                let other = leaves[(i / 10 + 3) % leaves.len()];
-                for &category_id in std::iter::once(&other.id).chain(&other.ancestors) {
-                    links.insert((category_id, id));
-                }
+                link(leaves[(i / 10 + 3) % leaves.len()], id);
             }
         }
 
@@ -256,19 +264,45 @@ async fn main() {
         .await
         .expect("Insertion des produits impossible");
 
-        let (link_categories, link_products): (Vec<Uuid>, Vec<Uuid>) = links.into_iter().unzip();
+        let mut link_categories = Vec::with_capacity(links.len());
+        let mut link_products = Vec::with_capacity(links.len());
+        let mut link_inherited = Vec::with_capacity(links.len());
+        for ((category_id, product_id), inherited) in links {
+            link_categories.push(category_id);
+            link_products.push(product_id);
+            link_inherited.push(inherited);
+        }
         sqlx::query(
-            "INSERT INTO product_categories (category_id, product_id)
-             SELECT * FROM UNNEST($1::uuid[], $2::uuid[])",
+            "INSERT INTO product_categories (category_id, product_id, inherited)
+             SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::bool[])",
         )
         .bind(&link_categories)
         .bind(&link_products)
+        .bind(&link_inherited)
         .execute(&mut *tx)
         .await
         .expect("Insertion des liens produit/catégorie impossible");
 
         inserted = end;
     }
+
+    // --- Utilisateur admin --------------------------------------------------
+    // Créé s'il n'existe pas, sinon son mot de passe et ses rôles sont remis à zéro
+    let password_hash = Argon2::default()
+        .hash_password(ADMIN_PASSWORD.as_bytes())
+        .expect("Hash du mot de passe impossible")
+        .to_string();
+    sqlx::query(
+        "INSERT INTO users (email, password_hash, roles) VALUES ($1, $2, $3)
+         ON CONFLICT (lower(email)) DO UPDATE
+         SET password_hash = EXCLUDED.password_hash, roles = EXCLUDED.roles, updated_at = now()",
+    )
+    .bind(ADMIN_EMAIL)
+    .bind(&password_hash)
+    .bind(["ROLE_ADMIN"])
+    .execute(&mut *tx)
+    .await
+    .expect("Création de l'utilisateur admin impossible");
 
     tx.commit().await.expect("Commit impossible");
 
@@ -279,4 +313,5 @@ async fn main() {
         .expect("ANALYZE impossible");
 
     println!("{} catégories et {} produits créés", categories.len(), product_count);
+    println!("Admin : {ADMIN_EMAIL} / {ADMIN_PASSWORD}");
 }

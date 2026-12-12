@@ -6,13 +6,15 @@ use uuid::Uuid;
 
 use super::{model::User, repository};
 use crate::{
+    auth::AdminUser,
     error::{AppError, AppResult},
     pagination::{CursorParams, Page},
     state::AppState,
 };
 
-/// GET /users?limit=50&after=<id>
+/// GET /admin/users?limit=50&after=<id>
 pub async fn list(
+    _admin: AdminUser,
     State(state): State<AppState>,
     Query(params): Query<CursorParams>,
 ) -> AppResult<Json<Page<User>>> {
@@ -22,9 +24,9 @@ pub async fn list(
     Ok(Json(Page::from_rows(rows, limit, |user| user.id)))
 }
 
-/// GET /users/{id}
+/// GET /admin/users/{id}
 /// Un id qui n'est pas un UUID valide est rejeté par axum avec un 400.
-pub async fn get(State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<Json<User>> {
+pub async fn get(_admin: AdminUser, State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<Json<User>> {
     repository::find_by_id(&state.db, id)
         .await?
         .map(Json)

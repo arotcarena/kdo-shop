@@ -4,7 +4,7 @@ import { request } from "./core";
  * URL publique de l'API, appelée directement par le navigateur (CORS autorisé
  * côté API) : pas de détour par le serveur Next, donc un saut réseau de moins.
  */
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080";
 
 /**
  * Appel à l'API depuis le navigateur, à utiliser dans les `queryFn` de

@@ -1,4 +1,14 @@
-@import "tailwindcss";
+/* CSS du site PUBLIC uniquement.
+   Tailwind ne scanne que le code public : les classes de l'admin (et son thème
+   shadcn) sont dans components/admin/admin.css, chargé seulement par les
+   layouts de l'admin. Le CSS du site reste ainsi minimal. */
+@import "tailwindcss" source(none);
+@source "./";
+@source not "./kfp-admin";
+@source not "./login";
+@source "../components";
+@source not "../components/admin";
+@source "../ui";
 
 /* Pas de police web : la police système s'affiche immédiatement, sans
    téléchargement ni décalage de mise en page. */

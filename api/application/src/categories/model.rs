@@ -1,8 +1,9 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use crate::show_content::ShowContent;
+use crate::{show_content::ShowContent, validation::nullable};
 
 /// Entrée du menu : le strict minimum pour construire l'arbre côté front.
 /// L'arbre est envoyé à plat (parentId) : c'est plus léger qu'un JSON imbriqué
@@ -35,4 +36,52 @@ pub struct Category {
     pub parent: Option<Json<CategoryLink>>,
     /// OneToMany children, triés par désignation
     pub children: Json<Vec<CategoryLink>>,
+}
+
+// --- Admin --------------------------------------------------------------------
+
+/// Catégorie dans la liste de l'admin
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminCategoryListItem {
+    pub id: Uuid,
+    pub slug: String,
+    pub designation: String,
+    /// Désignation du parent (null pour une catégorie racine)
+    pub parent_designation: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Catégorie dans le formulaire d'édition de l'admin
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminCategory {
+    pub id: Uuid,
+    pub parent_id: Option<Uuid>,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub content: ShowContent,
+}
+
+/// POST /admin/categories
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewCategory {
+    pub designation: String,
+    pub parent_id: Option<Uuid>,
+}
+
+/// PATCH /admin/categories/{id} : uniquement les champs envoyés sont modifiés
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CategoryPatch {
+    pub slug: Option<String>,
+    pub designation: Option<String>,
+    pub short_description: Option<String>,
+    pub long_description: Option<String>,
+    pub meta_title: Option<String>,
+    pub meta_description: Option<String>,
+    /// `null` pour en faire une catégorie racine
+    #[serde(default, deserialize_with = "nullable")]
+    pub parent_id: Option<Option<Uuid>>,
 }

@@ -28,8 +28,8 @@ Ce critère guide les choix techniques :
 
 | Partie  | Statut                                                                                                                                                                      |
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api/`  | **Base définitive.** On la construit proprement pour la réutiliser telle quelle. Modèle de données complet (catalogue + commandes), routes du catalogue, fixtures.          |
-| `front/` | Front **Next.js** (App Router, TypeScript). Catalogue en lecture : accueil, menu des catégories, pages catégorie et produit.                                               |
+| `api/`  | **Base définitive.** On la construit proprement pour la réutiliser telle quelle. Modèle de données complet (catalogue + commandes + users), routes du catalogue, authentification, routes d'administration, fixtures. |
+| `front/` | Front **Next.js** (App Router, TypeScript). Site public : accueil, menu des catégories, pages catégorie et produit. Admin (`/kfp-admin`) : produits et catégories. |
 
 ## Périmètre actuel et suite
 
@@ -41,9 +41,15 @@ Fait :
 - Page **category_show** (`/categorie/{slug}`) : infos de la catégorie, ses
   sous-catégories, ses produits en cards (bouton « Voir plus »).
 - Page **product_show** (`/produit/{slug}`) : infos du produit, prix, catégories.
+- **Authentification** par email + mot de passe (voir
+  [Authentification](#authentification)).
+- **Administration** (`/kfp-admin`, connexion sur `/login`) : pages Produits et
+  Catégories (liste avec recherche et pagination, création, édition,
+  suppression). Voir [Admin](#admin-kfp-admin).
 
 Volontairement pas encore fait (prévu plus tard) : filtres, panier, checkout,
-photos des produits et des catégories, back-office.
+photos des produits et des catégories, gestion des users dans l'admin
+(profil, changement de mot de passe, mot de passe oublié), refresh token.
 
 Le design reste **volontairement minimal** : cards très simples pour les
 listings, et pour les pages show un affichage brut des champs.
@@ -156,6 +162,8 @@ ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 - API : `icargo run` → http://localhost:8080
 - Fixtures : `icargo run --bin fixtures` (voir [Fixtures](#fixtures))
 - Front : `ipnpm dev` → http://localhost:3000
+- Admin : http://localhost:3000/kfp-admin (`contact@kdo-shop.fr` / `password`
+  après les fixtures)
 - Base : `localhost:5432` depuis l'hôte, `database:5432` depuis les conteneurs
 
 > L'API doit tourner pour que le front affiche quelque chose, **y compris
@@ -168,6 +176,7 @@ ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 | `DATABASE_URL`        | api     | (dans `.env`)           | Connexion à Postgres                                                      |
 | `RUST_LOG`            | api     | `info`                  | Niveau de logs                                                            |
 | `CORS_ORIGINS`        | api     | `http://localhost:3000` | Origines autorisées à appeler l'API depuis le navigateur (séparées par `,`) |
+| `JWT_SECRET`          | api + front | **obligatoire**     | Secret de signature des tokens (HS256, 32 caractères min.). L'API signe et vérifie ; le serveur Next vérifie (proxy de l'admin, server actions). Générer avec `openssl rand -hex 32`. |
 | `API_URL`             | front   | `http://api:8080`       | API vue **depuis le serveur Next** (réseau Docker interne)                |
 | `NEXT_PUBLIC_API_URL` | front   | `http://localhost:8080` | API vue **depuis le navigateur**                                          |
 
@@ -191,6 +200,8 @@ du build** (`next build`) : il faut rebuilder le front après l'avoir changée.
 | **uuid / chrono** | Types Rust pour les colonnes `UUID` et `TIMESTAMPTZ` (features `uuid` et `chrono` de sqlx).                                                                                      |
 | **tracing** | Logs structurés. Le niveau est piloté par `RUST_LOG` dans `.env` (`info` par défaut).                                                                                                          |
 | **tower-http** | Middlewares HTTP. Pour l'instant uniquement le **CORS**, pour que le navigateur appelle l'API directement.                                                                               |
+| **argon2** | Hash des mots de passe (argon2id). Compilé en mode optimisé même en dev (`[profile.dev.package.argon2]`) : sinon une connexion prendrait plusieurs secondes. |
+| **jsonwebtoken** | Tokens JWT (HS256) de l'authentification. Backend crypto `rust_crypto`.                                                                                                           |
 
 Le build de production (`cargo build --release`) est réglé pour la vitesse
 d'exécution : `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`.
@@ -203,20 +214,23 @@ api/application/
 ├── migrations/           # Migrations SQL versionnées (<timestamp>_<nom>.sql)
 └── src/
     ├── main.rs           # Démarrage : logs, pool, migrations, CORS, routeur, serveur
-    ├── state.rs          # AppState : état partagé (le pool PgPool)
-    ├── error.rs          # AppError → réponse HTTP JSON, `?` utilisable partout
-    ├── pagination.rs     # Pagination par curseur réutilisable (CursorParams, Page<T>)
+    ├── state.rs          # AppState : état partagé (pool PgPool, clés JWT)
+    ├── error.rs          # AppError → réponse HTTP JSON (401, 403, 404, 409, 422…), `?` utilisable partout
+    ├── pagination.rs     # Pagination par curseur (site) et par numéro de page (admin)
+    ├── validation.rs     # Validation des formulaires (≈ contraintes Symfony), slugify
+    ├── http.rs           # Réponses communes (Created)
     ├── show_content.rs   # ShowContent : champs communs produit/catégorie (≈ trait Symfony)
     ├── shipping.rs       # Modes de livraison : grilles de prix en dur
     ├── bin/
-    │   └── fixtures.rs   # Fixtures du catalogue (`cargo run --bin fixtures`)
+    │   └── fixtures.rs   # Fixtures : catalogue + admin (`cargo run --bin fixtures`)
+    ├── auth/             # Connexion, JWT, hash des mots de passe, extracteur AdminUser
     ├── users/            # Un dossier par domaine métier
     │   ├── mod.rs        # Le routeur du domaine
     │   ├── model.rs      # Structs exposées par l'API (≈ entités)
     │   ├── repository.rs # TOUTES les requêtes SQL du domaine
     │   └── handlers.rs   # Handlers HTTP : extraient les paramètres, appellent le repository
-    ├── categories/       # Arbre des catégories, category_show
-    ├── products/         # Produits d'une catégorie, product_show
+    ├── categories/       # Arbre des catégories, category_show (+ admin_handlers.rs)
+    ├── products/         # Produits d'une catégorie, product_show (+ admin_handlers.rs)
     └── purchases/        # Commandes (modèle + repository, pas encore de routes)
 ```
 
@@ -228,6 +242,14 @@ api/application/
   `migrations/*.sql`.
 - **Le SQL est confiné dans `repository.rs`**. Les handlers ne contiennent
   aucun SQL : ils traduisent HTTP ↔ appels au repository.
+- **Les routes d'administration** d'un domaine sont dans son
+  `admin_handlers.rs`, sous le préfixe `/admin/…`, et chaque handler prend
+  `AdminUser` en paramètre (≈ `#[IsGranted('ROLE_ADMIN')]`).
+- **SQL statique uniquement** : sqlx 0.9 refuse les chaînes SQL construites à
+  l'exécution (protection contre l'injection). Les variantes d'une requête
+  sont assemblées à la compilation avec `concat!` et des macros, et les
+  `UPDATE` partiels avec `QueryBuilder` (valeurs toujours passées en
+  paramètres).
 - **Les erreurs passent par `AppError`**. `NotFound` donne une 404, une erreur
   sqlx donne une 500, avec un message générique renvoyé au client et le détail
   dans les logs serveur.
@@ -245,12 +267,35 @@ api/application/
 | Méthode | Route         | Réponse                                                                    |
 | ------- | ------------- | -------------------------------------------------------------------------- |
 | GET     | `/health`     | `ok` si l'API répond **et** que la base est joignable (sinon 503)           |
-| GET     | `/users`      | `{ items: User[], nextCursor: uuid \| null }`, paginé : `?limit=` (50 par défaut, 100 max) et `?after=<nextCursor>` |
-| GET     | `/users/{id}` | Un `User`, 404 s'il n'existe pas, 400 si l'id n'est pas un UUID              |
+| POST    | `/auth/login` | `{ email, password }` → `{ token }` (JWT valable 8 h). 401 si les identifiants sont faux |
 | GET     | `/categories` | **Toutes** les catégories à plat `{ id, parentId, slug, designation }[]`, triées par désignation (pour le menu, pas de pagination : quelques centaines au plus) |
 | GET     | `/categories/{slug}` | Une `Category` (ShowContent + `parent` + `children` directs), 404 si inconnue |
 | GET     | `/categories/{slug}/products` | `{ items: ProductCard[], nextCursor }`, paginé comme `/users`. Liste vide si le slug est inconnu |
-| GET     | `/products/{slug}` | Un `Product` (ShowContent + `price` + `categories`), 404 s'il n'existe pas |
+| GET     | `/products/{slug}` | Un `Product` (ShowContent + `price` + `categories` directes), 404 s'il n'existe pas |
+
+Routes d'administration : toutes exigent `Authorization: Bearer <token>` d'un
+utilisateur `ROLE_ADMIN` (401 sans token valide, 403 sans le rôle).
+
+| Méthode | Route | Réponse |
+| ------- | ----- | ------- |
+| GET     | `/admin/users` | `{ items: User[], nextCursor }`, paginé par curseur (`?limit=`, `?after=`) |
+| GET     | `/admin/users/{id}` | Un `User` (`id`, `email`, `roles`, dates) |
+| GET     | `/admin/products` | `{ items, totalItems }`, `?page=`, `?itemsPerPage=` (20 par défaut, 100 max), `?search=` (contient, sur la désignation). Du plus récent au plus ancien. Prix brut (remise même expirée) |
+| POST    | `/admin/products` | `{ designation }` → 201 `{ id }`. Slug déduit de la désignation (suffixé s'il est pris), prix 0 |
+| GET     | `/admin/products/{id}` | ShowContent + `price` + `categoryIds` (catégories directes) |
+| PATCH   | `/admin/products/{id}` | N'importe quel sous-ensemble de `slug`, `designation`, `shortDescription`, `longDescription`, `metaTitle`, `metaDescription`, `priceStandard`, `priceDiscount` (`null` = pas de remise), `priceDiscountExpiresAt` (`null` = sans fin), `categoryIds`. Renvoie le produit à jour |
+| DELETE  | `/admin/products/{id}` | 204 |
+| GET     | `/admin/categories` | `{ items, totalItems }`, mêmes paramètres, tri par désignation |
+| POST    | `/admin/categories` | `{ designation, parentId? }` → 201 `{ id }` |
+| GET     | `/admin/categories/{id}` | ShowContent + `parentId` |
+| PATCH   | `/admin/categories/{id}` | Sous-ensemble de `slug`, `designation`, descriptions, meta, `parentId` (`null` = racine). 422 si le parent est la catégorie elle-même ou une de ses descendantes |
+| DELETE  | `/admin/categories/{id}` | 204 ; **409** si elle a des sous-catégories |
+
+Erreurs de validation : **422** `{ error, violations: [{ field, message }] }`,
+avec `field` en camelCase comme dans le JSON envoyé (slug déjà pris, champ
+obligatoire vide, slug mal formé, prix négatif…). Le front affiche chaque
+message sous son champ. Pour l'arbre complet des catégories (listes de
+choix de l'admin), l'admin réutilise la route publique `GET /categories`.
 
 Chaque route fait **une seule requête SQL**. Les relations (parent, enfants,
 catégories d'un produit) sont agrégées par Postgres avec `json_agg` dans la
@@ -273,9 +318,12 @@ Le prix renvoyé tient compte de l'expiration : `discount` et
 - **Email unique sans tenir compte de la casse** : index unique sur
   `lower(email)`. Les recherches doivent filtrer avec
   `WHERE lower(email) = lower($1)` pour utiliser cet index.
-- **Mots de passe** : uniquement un hash (argon2), dans `password_hash`. Cette
-  colonne n'est **jamais** lue par les requêtes de lecture, et n'est pas
-  présente dans la struct `User`.
+- **Mots de passe** : uniquement un hash (argon2id), dans `password_hash`.
+  Cette colonne n'est lue que par le login, et n'est pas présente dans la
+  struct `User`.
+- **Recherche « contient »** (`ILIKE '%…%'`, admin) : index **trigrammes**
+  (`pg_trgm`, GIN) sur `products.designation` et `categories.designation`.
+  Un index B-tree classique ne sert pas pour un motif qui commence par `%`.
 
 ### Pourquoi sqlx plutôt qu'un ORM
 
@@ -300,9 +348,10 @@ sont **en centimes** (entiers), les dates en `TIMESTAMPTZ`.
 
 | Entité (Symfony) | Table(s) | Notes |
 | --- | --- | --- |
+| `User` | `users` | `email` (identifiant de connexion, unique sans tenir compte de la casse), `password_hash` (argon2id), `roles` (`TEXT[]`, à la Symfony : `ROLE_ADMIN`…). |
 | `ShowContentTrait` | colonnes dans `categories` et `products` | `slug` (unique), `designation`, `short_description`, `long_description`, `meta_title`, `meta_description`, `created_at`, `updated_at`. En Rust : la struct `ShowContent`, embarquée avec `#[sqlx(flatten)]` + `#[serde(flatten)]` (Rust compose au lieu d'hériter). |
 | `Category` | `categories` | `parent_id` (ManyToOne, NULL = racine) ; les `children` sont l'inverse via l'index sur `parent_id`. |
-| `Product` | `products` + `product_categories` | ManyToMany avec Category via `product_categories`. |
+| `Product` | `products` + `product_categories` | ManyToMany avec Category via `product_categories` (colonne `inherited`, voir plus bas). |
 | `Price` (OneToOne) | colonnes `price_standard`, `price_discount`, `price_discount_expires_at` de `products` | **Intégré à la ligne du produit** (≈ Embeddable Doctrine) : aucune jointure pour afficher un prix. Exposé en objet `price` dans le JSON. `discountExpiresAt` est nullable (remise sans fin). |
 | `Purchase` | `purchases` | Coordonnées du client, dates `paid_at`, `sent_at`, `delivered_at`, `cancelled_at`. |
 | `Address` (OneToOne ×2) | colonnes `shipping_*` et `billing_*` de `purchases` | **Intégrée** à la commande. `postal_code` : 5 caractères (CHECK). |
@@ -324,11 +373,40 @@ les requêtes `UPDATE` devront le faire explicitement (`updated_at = now()`).
 
 ### Produits d'une catégorie parente
 
-`/categories/{slug}/products` liste les produits **liés directement** à la
-catégorie. Pour qu'un produit apparaisse aussi dans les catégories parentes,
-on le lie **aussi à tous ses ancêtres** à l'écriture (c'est ce que font les
-fixtures). La lecture reste ainsi un simple parcours d'index, sans requête
-récursive. Le back-office devra respecter cette règle.
+`/categories/{slug}/products` liste les produits liés à la catégorie dans
+`product_categories`. Pour qu'un produit apparaisse aussi dans les catégories
+parentes, il est lié **aussi à tous leurs ancêtres**, à l'écriture. La lecture
+reste ainsi un simple parcours d'index, sans requête récursive.
+
+- `inherited = false` : catégorie **choisie** dans l'admin (lien direct).
+  C'est la seule que l'admin affiche et modifie, et la seule affichée sur la
+  page produit.
+- `inherited = true` : ancêtre ajouté **automatiquement** par l'API.
+- L'API recalcule les liens hérités (`products::repository::rebuild_inherited_links`,
+  2 requêtes en SQL récursif, quel que soit le nombre de produits) à chaque
+  changement : catégories d'un produit, **déplacement** d'une catégorie (pour
+  tous les produits de sa branche), suppression d'une catégorie.
+
+## Authentification
+
+- **Connexion** : `POST /auth/login { email, password }` → `{ token }`. Email
+  insensible à la casse.
+- **Mot de passe** : argon2id, calculé dans `spawn_blocking` (un thread à
+  part) pour ne jamais bloquer les autres requêtes pendant les ~30 ms de
+  calcul. Si l'email est inconnu, on calcule quand même un hash factice : la
+  réponse prend le même temps et ne révèle pas quels emails ont un compte.
+- **Token** : JWT HS256 signé avec `JWT_SECRET`, valable **8 h**, contenant
+  `sub` (id), `email`, `roles`, `exp`. **Sans état côté serveur** : vérifier
+  un token est un simple calcul HMAC en mémoire, **aucune requête SQL** par
+  appel authentifié. Pas de refresh token pour l'instant : au bout de 8 h,
+  l'admin se reconnecte.
+- **Protection des routes** : l'extracteur `AdminUser` en paramètre d'un
+  handler (≈ `#[IsGranted('ROLE_ADMIN')]`). Il lit `Authorization: Bearer`,
+  vérifie la signature et l'expiration, puis le rôle `ROLE_ADMIN` : 401 sans
+  token valide, 403 sans le rôle.
+- Les routes `users` (données personnelles) sont toutes réservées à l'admin.
+- À prévoir avant la mise en production : limiter le nombre de tentatives de
+  connexion (anti brute force).
 
 ### Modes de livraison
 
@@ -359,12 +437,16 @@ icargo run --bin fixtures -- --products 200000  # gros volume, pour tester les p
 ```
 
 - ⚠️ **Vide les tables du catalogue** (`categories`, `products`,
-  `product_categories`) avant de les remplir. Les users et les commandes ne
-  sont pas touchés.
+  `product_categories`) avant de les remplir. Les commandes ne sont pas
+  touchées.
+- Crée l'utilisateur **admin** `contact@kdo-shop.fr` / `password`
+  (`ROLE_ADMIN`). S'il existe déjà, son mot de passe et ses rôles sont remis
+  à ces valeurs. Les autres users ne sont pas touchés.
 - Arbre de catégories **sur 4 niveaux** (ex. Maison > Décoration > Bougies >
   Bougies parfumées), pour tester l'affichage des sous-catégories,
   sous-sous-catégories, etc. « Gastronomie » est une racine sans enfant.
-- Produits répartis dans les catégories feuilles, liés aussi à leurs ancêtres.
+- Produits répartis dans les catégories feuilles (liens directs), liés aussi
+  à leurs ancêtres (liens hérités).
   1 produit sur 10 est dans une seconde catégorie (ManyToMany). 1 sur 4 a une
   remise (sans fin, en cours ou **expirée**, pour tester l'affichage).
 - Génération déterministe (mêmes données à chaque lancement), insertions en
@@ -382,9 +464,9 @@ icargo run --bin fixtures -- --products 200000  # gros volume, pour tester les p
   (`src/lib/catalog.ts`). L'API est appelée une fois par période de cache,
   quel que soit le nombre de visiteurs. Les pages sont du **HTML statique**,
   rafraîchi en arrière-plan (stale-while-revalidate) : `cacheLife('hours')`
-  pour les catégories, `'minutes'` pour ce qui contient des prix. Des
-  `cacheTag` sont posés pour invalider à la demande (`revalidateTag`) quand le
-  back-office existera.
+  pour les catégories, `'minutes'` pour ce qui contient des prix. Les tags
+  `categories` et `products` permettent à l'admin d'invalider le cache à la
+  demande (voir [Admin](#admin-kfp-admin)).
 - **Cache Components + Partial Prefetching** (`next.config.ts`).
   - Toutes les catégories sont **prérendues au build** (`generateStaticParams`).
   - Les produits ne le sont pas (il peut y en avoir des centaines de
@@ -434,7 +516,8 @@ Deux wrappers de `fetch`, sur une base commune (`src/lib/api/core.ts`) :
   (`useState`), comme l'ouverture des menus. jotai sera installé au premier
   vrai besoin.
 - **Formulaires** : **react-hook-form + zod** (validation du schéma, types
-  déduits du schéma). Installés au premier formulaire (checkout).
+  déduits du schéma). Déjà utilisés dans l'admin ; à utiliser aussi pour les
+  formulaires du site (checkout).
 
 ### Panier (prévu)
 
@@ -443,9 +526,11 @@ Deux wrappers de `fetch`, sur une base commune (`src/lib/api/core.ts`) :
   chargement de page**, en un seul appel à l'API pour tous les produits du
   panier.
 
-### UI : aucune librairie
+### UI du site public : aucune librairie
 
-- **Aucune librairie de composants UI ni d'icônes.** Les composants sont
+(L'admin, lui, utilise shadcn : voir [Admin](#admin-kfp-admin).)
+
+- **Aucune librairie de composants UI ni d'icônes sur le site public.** Les composants sont
   écrits à la main dans `src/ui/` (`Button`, `Drawer`, `Card`…), avec
   **uniquement les options dont on a besoin**.
 - **Icônes** : des SVG faits main dans `src/ui/icons/`, tous basés sur le
@@ -474,28 +559,114 @@ L'arbre est construit **côté serveur**, dans la fonction en cache
 - Le choix desktop/mobile se fait **en CSS** (`md:`), pas en JS : pas de
   décalage à l'hydratation. Les deux menus partagent `CategoryLevel`.
 
+### Admin (`/kfp-admin`)
+
+Reprend la structure et le comportement des admins de **cbdsiv** et
+**notaire-martin** : sidebar sur desktop, drawer sur mobile, listes en cards
+avec recherche, pagination numérotée et actions au survol (au toucher sur
+mobile), création par une fenêtre (désignation seule) puis édition.
+
+- **Connexion** sur `/login` : le token renvoyé par l'API est stocké dans le
+  cookie `kdo_admin_token`, qui expire avec lui. Seuls les comptes
+  `ROLE_ADMIN` peuvent entrer. Le navigateur envoie le token à l'API
+  (`Authorization: Bearer`) via `adminRequest` (`lib/admin/api.ts`). Sur une
+  401 (token expiré), il est renvoyé vers `/login`, qui le ramène ensuite à la
+  page demandée.
+- **`src/proxy.ts`** protège `/kfp-admin` : sans token admin valide,
+  redirection vers `/login`. La signature du token est **vérifiée** côté
+  serveur Next avec `JWT_SECRET` (HMAC en mémoire, `lib/admin/session.ts`),
+  sans appel à l'API. Le proxy ne tourne **que** sur les URLs de l'admin
+  (`matcher`) : aucun coût pour le site public. L'API revérifie le token à
+  chaque appel de toute façon.
+- **Édition champ par champ, à la sortie du champ** (comme cbdsiv) : pas de
+  bouton « Enregistrer ». Chaque champ valide et modifié part en `PATCH` avec
+  ce seul champ. Les erreurs de l'API (422) s'affichent sous le champ. Les
+  selects et les cases à cocher (catégories d'un produit) s'enregistrent dès
+  le clic.
+- **Prix saisis en euros** (`12,90`), convertis en centimes pour l'API.
+  Remise vide = pas de remise, date de fin vide = remise sans fin.
+- **Catégories d'un produit** : l'arbre en cases à cocher. On coche la
+  catégorie la plus précise, l'API ajoute les catégories parentes.
+- **Mise à jour du site public** : après chaque modification réussie, l'admin
+  appelle la server action `revalidateCatalog` (`lib/admin/revalidate.ts`),
+  qui invalide les tags `products` et/ou `categories` du cache Next
+  (`revalidateTag(tag, { expire: 0 })`). Le visiteur suivant d'une page
+  concernée attend un rendu (quelques dizaines de ms) et voit la nouvelle
+  version : un prix modifié n'est jamais servi périmé. La server action
+  revérifie elle-même le token admin.
+- **Requêtes** : hooks TanStack Query dans `lib/admin/requests/{queries,mutations}/`,
+  un fichier par entité, clés centralisées dans `query-keys.ts`. Le `PATCH`
+  renvoie l'objet à jour, mis directement dans le cache TanStack : pas de
+  rechargement.
+- **Listes** : pagination numérotée avec total (`COUNT(*)` + `OFFSET`). C'est
+  plus lent que le curseur sur de gros volumes, mais ça ne concerne que
+  l'admin : **le site public reste en pagination par curseur**. La page et le
+  total sont lus en parallèle par l'API.
+
+#### UI de l'admin : shadcn, isolé du site public
+
+- **shadcn** (style `base-nova`, sur **Base UI** et non Radix : les
+  composants prennent une prop `render` au lieu de `asChild`) et icônes
+  **lucide**, comme notaire-martin. Les composants sont dans
+  `src/components/admin/ui/`. On en ajoute avec `pnpm dlx shadcn@latest add <nom>` :
+  `components.json` pointe vers les bons dossiers.
+- **Aucun impact sur le site public** :
+  - **JS** : Next découpe le code par route. Base UI, lucide,
+    react-hook-form… ne sont chargés que sur `/kfp-admin` et `/login`.
+    Vérifié sur le build : aucun code de l'admin dans le JS des pages
+    publiques.
+  - **CSS** : deux feuilles séparées. `app/globals.css` (site) ne scanne que
+    le code public (`@source`, `@source not`). `components/admin/admin.css`
+    (Tailwind + thème shadcn) n'est importé que par les layouts de l'admin.
+    Mesuré : **12,6 Ko** de CSS sur le site, 82 Ko uniquement dans l'admin.
+  - Les styles de base de l'admin sont limités par `html:has([data-admin])` :
+    ils ne s'appliquent pas au site, même si la feuille reste chargée. Le
+    retour au site se fait par un `<a>` (rechargement complet), pas par
+    `next/link`.
+  - **Garde-fou ESLint** (`no-restricted-imports`) : un fichier du site public
+    ne peut pas importer `@/components/admin/*`, `@/lib/admin/*`, Base UI,
+    lucide, shadcn, `clsx`, `tailwind-merge` ou `class-variance-authority`.
+
 ### Organisation du code
 
 ```
 front/application/src/
+├── proxy.ts                   # Protection de /kfp-admin (redirection vers /login)
 ├── app/                       # Routes (App Router)
-│   ├── layout.tsx             # Header + <main>
-│   ├── page.tsx               # Accueil
-│   ├── not-found.tsx
-│   ├── categorie/[slug]/page.tsx  # category_show
-│   └── produit/[slug]/page.tsx    # product_show
-├── components/                # Composants métier
+│   ├── layout.tsx             # <html>/<body> uniquement + CSS du site
+│   ├── not-found.tsx          # 404 des URLs inconnues (avec le cadre du site)
+│   ├── (site)/                # Site public (groupe de routes : pas dans l'URL)
+│   │   ├── layout.tsx         # Header + <main>
+│   │   ├── not-found.tsx      # 404 des pages du site (notFound())
+│   │   ├── page.tsx           # Accueil
+│   │   ├── categorie/[slug]/page.tsx  # category_show
+│   │   └── produit/[slug]/page.tsx    # product_show
+│   ├── login/                 # Connexion (layout de l'admin + admin.css)
+│   └── kfp-admin/             # Admin : layout (+ admin.css, QueryProvider), tableau de bord,
+│       ├── produits/          #   produits (liste, [id] = édition)
+│       └── categories/        #   catégories (liste, [id] = édition)
+├── components/                # Composants métier du site
 │   ├── Header.tsx             # Server Component : lit l'arbre en cache
+│   ├── SiteShell.tsx          # Cadre des pages du site (header + main)
 │   ├── menu/                  # DesktopMenu, MobileMenu, CategoryLevel (client)
-│   └── catalog/               # ProductCardItem, PriceTag, LoadMoreProducts
-├── ui/                        # Composants UI génériques faits main
+│   ├── catalog/               # ProductCardItem, PriceTag, LoadMoreProducts
+│   └── admin/                 # TOUT le front de l'admin
+│       ├── admin.css          # Tailwind + thème shadcn, admin uniquement
+│       ├── ui/                # Composants shadcn
+│       ├── common/            # FormField(WithValidation), ConfirmationDialog, fil d'Ariane…
+│       ├── layout/            # Sidebar, header mobile, drawer, menu utilisateur
+│       ├── resource-list/     # Liste en cards : recherche, pagination, actions
+│       ├── login/  dashboard/  products/  categories/
+├── ui/                        # Composants UI du site, faits main
 │   └── icons/                 # Icônes SVG faites main
 └── lib/
     ├── api/                   # Wrappers fetch (server / client) + types de l'API
-    ├── catalog.ts             # Lectures du catalogue en 'use cache'
+    ├── catalog.ts             # Lectures du catalogue en 'use cache' (tags products / categories)
     ├── query-client.tsx       # QueryProvider (TanStack, singleton)
     ├── routes.ts              # Construction des URLs
-    └── format.ts              # Formatage des prix
+    ├── format.ts              # Formatage des prix
+    └── admin/                 # Admin : token/cookie, session (serveur), adminRequest,
+                               #   revalidation, requêtes TanStack, types, hooks, cn()
 ```
 
 ## Règles de performance
@@ -534,6 +705,10 @@ Côté front :
     (`prefetch={true}`).
 13. **État partagé sans re-rendu global** (jotai), jamais de Context pour un
     état qui change souvent.
+14. **L'admin ne doit rien coûter au site public** : code et CSS de l'admin
+    isolés (voir [Admin](#admin-kfp-admin)), garde-fou ESLint. Les
+    compromis de confort (pagination numérotée avec total, shadcn) sont
+    acceptés **uniquement** dans l'admin.
 
 ## Journal des décisions
 
@@ -573,3 +748,15 @@ Côté front :
   formulaires (installés au premier besoin).
 - **Panier dans le `localStorage`** (ids + quantités), données complètes
   chargées une fois par chargement de page.
+- **Users** : `email` (identifiant unique), `password_hash` (argon2id),
+  `roles` (`TEXT[]`). Prénom et nom retirés.
+- **Authentification JWT** (HS256, 8 h, sans refresh token), sans état côté
+  serveur. Routes admin protégées par l'extracteur `AdminUser`.
+- **Admin sur `/kfp-admin`**, connexion sur `/login`, structure reprise de
+  cbdsiv / notaire-martin. Édition champ par champ à la sortie du champ.
+- **shadcn + lucide pour l'admin uniquement**, isolés du site public (JS, CSS,
+  garde-fou ESLint).
+- **Pagination numérotée avec total dans l'admin** (curseur sur le site).
+- **Liens produit ↔ catégorie hérités** (`inherited`) recalculés par l'API.
+- **Revalidation du cache du site** par server action après chaque
+  modification dans l'admin (`expire: 0` : jamais de prix périmé servi).

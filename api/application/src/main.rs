@@ -1,5 +1,7 @@
+mod auth;
 mod categories;
 mod error;
+mod http;
 mod pagination;
 mod products;
 mod purchases;
@@ -7,18 +9,24 @@ mod shipping;
 mod show_content;
 mod state;
 mod users;
+mod validation;
+
+use std::sync::Arc;
 
 use axum::{
     Router,
     extract::State,
-    http::{HeaderValue, Method, StatusCode},
+    http::{
+        HeaderValue, Method, StatusCode,
+        header::{AUTHORIZATION, CONTENT_TYPE},
+    },
     routing::get,
 };
 use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
 use tracing_subscriber::EnvFilter;
 
-use crate::state::AppState;
+use crate::{auth::jwt::JwtKeys, state::AppState};
 
 #[tokio::main]
 async fn main() {
@@ -43,13 +51,17 @@ async fn main() {
         .await
         .expect("Échec des migrations");
 
+    // Clés de signature des tokens, une seule fois au démarrage
+    let jwt = Arc::new(JwtKeys::from_secret(&std::env::var("JWT_SECRET").expect("JWT_SECRET manquante")));
+
     let app = Router::new()
         .route("/health", get(health))
+        .merge(auth::router())
         .merge(users::router())
         .merge(categories::router())
         .merge(products::router())
         .layer(cors_layer())
-        .with_state(AppState { db });
+        .with_state(AppState { db, jwt });
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
@@ -81,7 +93,9 @@ fn cors_layer() -> CorsLayer {
 
     CorsLayer::new()
         .allow_origin(origins)
-        .allow_methods([Method::GET])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        // JSON et token de l'admin
+        .allow_headers([CONTENT_TYPE, AUTHORIZATION])
         // Le navigateur garde la réponse au preflight 24 h
         .max_age(std::time::Duration::from_secs(86_400))
 }
