@@ -7,7 +7,7 @@ ARG USER_GID=1000
 
 # L'image node fournit déjà un utilisateur "node" (UID/GID 1000).
 # On lui donne le même UID/GID que l'hôte pour que les fichiers créés
-# dans le bind mount (node_modules, fichiers générés par Vite...) t'appartiennent.
+# dans le bind mount (node_modules, fichiers générés par Next.js...) t'appartiennent.
 # On crée aussi le dossier qui recevra le volume nommé du store pnpm.
 RUN groupmod --gid ${USER_GID} node \
     && usermod --uid ${USER_UID} --gid ${USER_GID} node \

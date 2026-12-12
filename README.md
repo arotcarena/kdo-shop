@@ -24,7 +24,7 @@ Ce critère guide les choix techniques :
 | Partie  | Statut                                                                                                                                                                      |
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `api/`  | **Base définitive.** On la construit proprement pour la réutiliser telle quelle.                                                                                             |
-| `front/` | **Temporaire.** Front Vite + React servant uniquement à développer et tester l'API. Le front définitif sera en **Next.js**. Il ne faut pas investir dans son architecture. |
+| `front/` | Front **Next.js** (App Router, TypeScript). Pour l'instant une seule page qui affiche des users.                                                                            |
 
 ## Structure du projet
 
@@ -38,7 +38,7 @@ rust-shop/
 │   └── application/    # Le projet Cargo (monté dans /app dans le conteneur)
 └── front/
     ├── Dockerfile      # Image de dev Node + pnpm
-    └── application/    # Le projet Vite (monté dans /app dans le conteneur)
+    └── application/    # Le projet Next.js (monté dans /app dans le conteneur)
 ```
 
 Chaque partie suit le même schéma : un `Dockerfile` à la racine du dossier et le
@@ -100,7 +100,7 @@ Tout tourne dans Docker : rien à installer sur la machine hôte à part Docker.
 - Port **5432** publié sur l'hôte, pour s'y connecter avec un client SQL
   (DBeaver, psql…).
 
-### Service `front` (Vite, temporaire)
+### Service `front` (Next.js)
 
 - Image `node:24-slim`. L'utilisateur `node` de l'image reçoit l'UID/GID de
   l'hôte.
@@ -108,12 +108,18 @@ Tout tourne dans Docker : rien à installer sur la machine hôte à part Docker.
   avec Node. Le binaire natif de pnpm est téléchargé dès le build pour ne pas
   être retéléchargé à chaque recréation du conteneur.
 - `front-pnpm-store` : un volume qui sert de cache des paquets pnpm.
-- Port **5173**. `server.host: true` dans `vite.config.ts` fait écouter Vite sur
-  toutes les interfaces, pour la même raison que l'API.
-- **Tailwind CSS v4**, intégré via le plugin Vite `@tailwindcss/vite` (déclaré
-  dans `vite.config.ts`) et `@import "tailwindcss";` en tête de
-  `src/index.css`. Pas de `tailwind.config.js` : la v4 se configure directement
-  en CSS (`@theme`). Le même Tailwind sera réutilisé avec Next.js.
+- **Next.js 16** avec l'App Router, TypeScript et Turbopack, généré par
+  `create-next-app`. Le code est dans `src/app/` (`layout.tsx`, `page.tsx`).
+- Port **3000**, le port par défaut de Next.js. `next dev` écoute déjà sur
+  `0.0.0.0`, ce qui est nécessaire dans Docker pour la même raison que l'API.
+- `next.config.ts` active `cacheComponents` et `partialPrefetching` (réglages
+  par défaut du générateur).
+- **Tailwind CSS v4**, chargé par Turbopack via `@tailwindcss/turbopack` (règle
+  `turbopack.rules` de `next.config.ts`) et `@import "tailwindcss";` en tête de
+  `src/app/globals.css`. Pas de `tailwind.config.js` : la v4 se configure
+  directement en CSS (`@theme`).
+- `AGENTS.md` est écrit par `next dev` (consignes pour les agents IA). On le
+  versionne tel quel.
 
 ### Commandes
 
@@ -126,7 +132,7 @@ ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 ```
 
 - API : `icargo run` → http://localhost:8080
-- Front : `ipnpm dev` → http://localhost:5173
+- Front : `ipnpm dev` → http://localhost:3000
 - Base : `localhost:5432` depuis l'hôte, `database:5432` depuis les conteneurs
 
 ## Stack de l'API
@@ -239,9 +245,10 @@ Ces règles comptent bien plus que le choix des bibliothèques :
 
 ## Journal des décisions
 
-- **Vite d'abord, Next.js ensuite** : le front Vite sert à avancer sur l'API.
-  Le front final sera en Next.js. L'API doit donc être pensée comme une API
-  indépendante, consommable par n'importe quel client.
+- **Front en Next.js** : le front Vite de départ a été remplacé par Next.js
+  (App Router). L'API reste pensée comme une API indépendante, consommable par
+  n'importe quel client.
+- **Port 3000** pour le front (défaut de Next.js).
 - **pnpm** comme package manager pour le front.
 - **Tailwind CSS v4** pour le style du front.
 - **Port 8080** pour l'API.
