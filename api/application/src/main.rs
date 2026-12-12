@@ -1,10 +1,21 @@
+mod categories;
 mod error;
 mod pagination;
+mod products;
+mod purchases;
+mod shipping;
+mod show_content;
 mod state;
 mod users;
 
-use axum::{Router, extract::State, http::StatusCode, routing::get};
+use axum::{
+    Router,
+    extract::State,
+    http::{HeaderValue, Method, StatusCode},
+    routing::get,
+};
 use sqlx::postgres::PgPoolOptions;
+use tower_http::cors::CorsLayer;
 use tracing_subscriber::EnvFilter;
 
 use crate::state::AppState;
@@ -35,6 +46,9 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(health))
         .merge(users::router())
+        .merge(categories::router())
+        .merge(products::router())
+        .layer(cors_layer())
         .with_state(AppState { db });
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
@@ -53,4 +67,21 @@ async fn health(State(state): State<AppState>) -> Result<&'static str, StatusCod
         .await
         .map(|_| "ok")
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+/// CORS : autorise le navigateur à appeler l'API directement depuis le front
+/// (sans repasser par le serveur Next, donc sans saut réseau supplémentaire).
+/// Origines autorisées dans CORS_ORIGINS (séparées par des virgules).
+fn cors_layer() -> CorsLayer {
+    let origins: Vec<HeaderValue> = std::env::var("CORS_ORIGINS")
+        .unwrap_or_else(|_| "http://localhost:3000".into())
+        .split(',')
+        .map(|origin| origin.trim().parse().expect("CORS_ORIGINS invalide"))
+        .collect();
+
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([Method::GET])
+        // Le navigateur garde la réponse au preflight 24 h
+        .max_age(std::time::Duration::from_secs(86_400))
 }

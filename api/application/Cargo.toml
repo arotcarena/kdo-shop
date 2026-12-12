@@ -2,14 +2,24 @@
 name = "api"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` lance l'API ; les fixtures se lancent avec `cargo run --bin fixtures`
+default-run = "api"
 
 [dependencies]
 axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
-sqlx = { version = "0.9.1", features = ["runtime-tokio", "postgres", "macros", "migrate", "uuid", "chrono"] }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "postgres", "macros", "migrate", "uuid", "chrono", "json"] }
 tokio = { version = "1.54.1", features = ["full"] }
+tower-http = { version = "0.7.1", features = ["cors"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-uuid = { version = "1.29.3", features = ["serde"] }
+uuid = { version = "1.29.3", features = ["serde", "v7"] }
+
+# Build de production : optimisations maximales (compilation plus lente,
+# binaire plus rapide). `cargo build --release`.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
