@@ -22,7 +22,7 @@ export function Products() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
 
-  const { data, isLoading } = useGetProducts({ page, itemsPerPage: ITEMS_PER_PAGE, search });
+  const { data, isLoading, isPlaceholderData } = useGetProducts({ page, itemsPerPage: ITEMS_PER_PAGE, search });
   const deleteProduct = useDeleteProduct();
 
   return (
@@ -37,6 +37,7 @@ export function Products() {
         page={page}
         pageSize={ITEMS_PER_PAGE}
         isLoading={isLoading}
+        isRefreshing={isPlaceholderData}
         searchPlaceholder="Rechercher un produit..."
         onSearchChange={(value) => {
           setSearch(value);

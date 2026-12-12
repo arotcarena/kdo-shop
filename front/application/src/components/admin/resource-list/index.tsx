@@ -29,6 +29,11 @@ type ResourceListProps<T> = {
   /** Also the number of skeletons while loading; omitted with onPageChange for a non-paginated list. */
   pageSize?: number;
   isLoading?: boolean;
+  /**
+   * Une autre page (ou recherche) est en cours de chargement, la précédente
+   * est encore affichée : la grille s'estompe en attendant.
+   */
+  isRefreshing?: boolean;
   /** Omitted: no search input nor results count (short, non-searchable list). */
   onSearchChange?: (search: string) => void;
   /** Omitted: no pagination. */
@@ -58,6 +63,7 @@ export function ResourceList<T>({
   page = 1,
   pageSize = DEFAULT_SKELETON_COUNT,
   isLoading = false,
+  isRefreshing = false,
   onSearchChange,
   onPageChange,
   renderItem,
@@ -168,7 +174,15 @@ export function ResourceList<T>({
           ))}
         </ul>
       ) : items.length !== 0 && (
-        <ul className={cn("grid", gridClassName)}>
+        <ul
+          aria-busy={isRefreshing}
+          className={cn(
+            "grid transition-opacity",
+            // Délai avant d'estomper : une réponse rapide (cas courant) ne provoque aucun clignotement
+            isRefreshing ? "pointer-events-none opacity-50 delay-150 duration-200" : "duration-0",
+            gridClassName,
+          )}
+        >
           {items.map((item) => {
             const key = getItemKey(item);
 

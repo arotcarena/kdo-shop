@@ -21,7 +21,7 @@ export function Categories() {
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
 
-  const { data, isLoading } = useGetCategories({ page, itemsPerPage: ITEMS_PER_PAGE, search });
+  const { data, isLoading, isPlaceholderData } = useGetCategories({ page, itemsPerPage: ITEMS_PER_PAGE, search });
   const deleteCategory = useDeleteCategory();
 
   return (
@@ -36,6 +36,7 @@ export function Categories() {
         page={page}
         pageSize={ITEMS_PER_PAGE}
         isLoading={isLoading}
+        isRefreshing={isPlaceholderData}
         searchPlaceholder="Rechercher une catégorie..."
         onSearchChange={(value) => {
           setSearch(value);
