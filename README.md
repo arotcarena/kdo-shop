@@ -154,12 +154,18 @@ Tout tourne dans Docker : rien à installer sur la machine hôte à part Docker.
 ```bash
 source bash_aliases.sh   # charge les alias ci-dessous
 
-istart                   # docker compose up -d
-icargo <cmd>             # cargo dans le conteneur api   (ex : icargo run)
+istart                   # conteneurs + API (arrière-plan) + front (pnpm dev, premier plan)
+iapi                     # relance l'API (après une modification du code Rust)
+iapilogs                 # suit les logs de l'API lancée en arrière-plan
+icargo <cmd>             # cargo dans le conteneur api   (ex : icargo run --bin fixtures)
 ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 ```
 
-- API : `icargo run` → http://localhost:8080
+- API : lancée par `istart` (ou `iapi`) → http://localhost:8080. Elle tourne
+  en arrière-plan dans le conteneur `api`, logs avec `iapilogs`. Le code Rust
+  n'est pas recompilé automatiquement : après une modification, `iapi`.
+  Pour la lancer au premier plan à la place (`icargo run`), faire d'abord
+  `docker compose restart api`, sinon le port 8080 est déjà pris.
 - Fixtures : `icargo run --bin fixtures` (voir [Fixtures](#fixtures))
 - Front : `ipnpm dev` → http://localhost:3000
 - Admin : http://localhost:3000/kfp-admin (`contact@kdo-shop.fr` / `password`
