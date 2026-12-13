@@ -9,6 +9,10 @@ ARG USER_GID=1000
 RUN groupadd --gid ${USER_GID} dev \
     && useradd --uid ${USER_UID} --gid ${USER_GID} --create-home dev
 
+# Clippy : le linter officiel de Rust (`cargo clippy`). Installé en root,
+# comme la toolchain de l'image (dans /usr/local/rustup)
+RUN rustup component add clippy
+
 # Les artefacts de compilation vont hors du bind mount (dans un volume nommé)
 ENV CARGO_TARGET_DIR=/cargo-target
 

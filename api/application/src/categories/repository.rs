@@ -144,6 +144,9 @@ pub async fn admin_create(db: &PgPool, designation: &str, parent_id: Option<Uuid
     Err(sqlx::Error::RowNotFound)
 }
 
+// Pas de Box sur `Updated` (suggestion de Clippy) : la valeur n'est renvoyée
+// qu'une fois, copier 400 octets coûte moins qu'une allocation sur le tas.
+#[allow(clippy::large_enum_variant)]
 pub enum UpdateOutcome {
     Updated(AdminCategory),
     NotFound,

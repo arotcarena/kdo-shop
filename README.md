@@ -105,7 +105,7 @@ Tout tourne dans Docker : rien à installer sur la machine hôte à part Docker.
 
 ### Service `api` (Rust)
 
-- Image `rust:1-slim` (toolchain stable officielle).
+- Image `rust:1-slim` (toolchain stable officielle), plus **Clippy** (`rustup component add clippy` dans le Dockerfile).
 - `CARGO_TARGET_DIR=/cargo-target` : la compilation se fait **hors du bind
   mount**, dans un volume nommé (`api-target`). C'est plus rapide et le dossier
   du code reste propre.
@@ -173,6 +173,7 @@ istart                   # conteneurs + API (arrière-plan) + front (pnpm dev, p
 iapi                     # relance l'API (après une modification du code Rust)
 iapilogs                 # suit les logs de l'API lancée en arrière-plan
 icargo <cmd>             # cargo dans le conteneur api   (ex : icargo run --bin fixtures)
+iclippy                  # Clippy (linter Rust) sur toute l'API, tests compris
 ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 ```
 
@@ -220,6 +221,7 @@ du build** (`next build`) : il faut rebuilder le front après l'avoir changée.
 | Brique      | Rôle                                                                                                                                                                                                  |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **axum**    | Framework web (routes, handlers, extracteurs). Maintenu par l'équipe tokio.                                                                                                                            |
+| **Clippy** | Linter officiel de Rust (≈ ESLint / PHPStan), installé dans l'image de dev. `iclippy` doit passer sans avertissement. Un avertissement qu'on choisit d'ignorer l'est localement (`#[allow(clippy::…)]`), avec la raison en commentaire. |
 | **tokio**   | Runtime async : exécute les `async fn`, fournit les I/O réseau. Indispensable à axum. `#[tokio::main]` démarre le runtime.                                                                              |
 | **sqlx**    | Accès à la base en **SQL écrit à la main**, async. Pool de connexions et migrations intégrés.                                                                                                       |
 | **PostgreSQL** | Base de données. Elle gère sans difficulté des dizaines de millions de lignes avec de bons index.                                                                                     |
@@ -1026,6 +1028,7 @@ Côté front :
   aurait fallu déplacer les fichiers à chaque changement de catégorie.
 - **Vignettes `product_card` générées à l'upload**, et à la demande si
   absentes. Photos servies avec un cache d'un an (`immutable`).
+- **Clippy** dans l'image de dev de l'API (`iclippy`) : zéro avertissement.
 - **Fichiers uploadés dans `media/` à la racine**, hors du code, montés dans
   le conteneur de l'api (bind mount) : même fonctionnement en dev et en
   prod, où ils survivent aux déploiements.

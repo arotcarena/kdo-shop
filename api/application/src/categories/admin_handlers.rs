@@ -69,10 +69,8 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(mut patch): Json<CategoryPatch>,
 ) -> AppResult<Json<AdminCategory>> {
-    for value in [&mut patch.slug, &mut patch.designation, &mut patch.meta_title] {
-        if let Some(v) = value {
-            *v = v.trim().to_owned();
-        }
+    for value in [&mut patch.slug, &mut patch.designation, &mut patch.meta_title].into_iter().flatten() {
+        *value = value.trim().to_owned();
     }
     let mut violations = Violations::default();
     violations.slug("slug", patch.slug.as_deref());
