@@ -1243,7 +1243,7 @@ Settings → Secrets and variables → Actions :
 | `SERVER_HOST` | Secret | Adresse (IP ou nom) du serveur |
 | `SERVER_USER` | Secret | Utilisateur SSH, membre du groupe `docker` |
 | `SERVER_PROJECT_DIR` | Secret | Dossier du projet sur le serveur (contient `compose.yaml` et `.env`) |
-| `PUBLIC_API_URL` | **Variable** (onglet *Variables*) | URL publique de l'API : le domaine du site suivi de `/api`, sans `/` final (ex. `https://kdo-shop.fr/api`). Pas secrète : elle est dans le JS du site |
+| `PUBLIC_API_URL` | **Variable**, onglet *Variables* (pas *Secrets* : le workflow lit `vars.`, un secret n'y est pas visible) | URL publique de l'API : le domaine du site suivi de `/api`, sans `/` final (ex. `https://kdo-shop.fr/api`). Pas secrète : elle est dans le JS du site |
 
 Le push sur `ghcr.io` utilise le `GITHUB_TOKEN` du workflow : rien à créer.
 
