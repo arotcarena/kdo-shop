@@ -15,7 +15,7 @@ use sqlx::postgres::PgPoolOptions;
 use tower_http::cors::CorsLayer;
 use tracing_subscriber::EnvFilter;
 
-use crate::{auth, categories, pictures, products, users};
+use crate::{auth, categories, config, pictures, products, users};
 use crate::{auth::jwt::JwtKeys, state::AppState};
 
 pub async fn run() {
@@ -44,7 +44,7 @@ pub async fn run() {
     let jwt = Arc::new(JwtKeys::from_secret(&std::env::var("JWT_SECRET").expect("JWT_SECRET manquante")));
 
     // Photos : traitement, stockage et filtres (voir src/media et src/pictures)
-    let media = pictures::presets::media(std::env::var("MEDIA_DIR").unwrap_or_else(|_| "media".into()));
+    let media = pictures::presets::media(config::MEDIA_DIR);
 
     let app = Router::new()
         .route("/health", get(health))

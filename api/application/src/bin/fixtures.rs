@@ -5,7 +5,7 @@
 //!   cargo run --bin fixtures -- --product-pictures 500    # photos pour 500 produits (100 par défaut)
 //!
 //! ⚠️ VIDE les tables du catalogue (categories, products, product_categories,
-//! pictures) et le dossier des photos (MEDIA_DIR) avant de les remplir. Crée
+//! pictures) et le dossier des photos (`config::MEDIA_DIR`) avant de les remplir. Crée
 //! (ou réinitialise) l'admin contact@kdo-shop.fr / password. Les autres users
 //! et les commandes ne sont pas touchés.
 //!
@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use api::pictures::presets;
+use api::{config, pictures::presets};
 use argon2::{Argon2, password_hash::PasswordHasher};
 use chrono::{Duration, Utc};
 use media::{
@@ -254,7 +254,7 @@ async fn main() {
         .expect("Purge impossible");
 
     // Les fichiers des photos supprimées
-    let media = presets::media(std::env::var("MEDIA_DIR").unwrap_or_else(|_| "media".into()));
+    let media = presets::media(config::MEDIA_DIR);
     for dir in ["files", "cache"] {
         match std::fs::remove_dir_all(media.root().join(dir)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("Purge des photos impossible : {error}"),

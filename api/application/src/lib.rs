@@ -7,6 +7,7 @@
 pub mod app;
 mod auth;
 mod categories;
+pub mod config;
 mod error;
 mod http;
 mod pagination;

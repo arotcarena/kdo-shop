@@ -65,11 +65,11 @@ rust-shop/
 ├── compose.yaml        # Les services Docker de dev (api, database, front)
 ├── .env                # TOUTES les variables d'environnement (UID/GID, Postgres, RUST_LOG, CORS, URLs de l'API…), non versionné
 ├── bash_aliases.sh     # Raccourcis pour lancer les commandes dans les conteneurs
+├── media/              # Fichiers uploadés (photos…) et vignettes, monté dans /app/media de l'api, non versionné
 ├── api/
 │   ├── Dockerfile      # Image de dev Rust
 │   └── application/    # Le projet Cargo (monté dans /app dans le conteneur)
-│       ├── crates/media/  # Crate interne : traitement et stockage des photos, sans code métier
-│       └── media/      # Photos uploadées et vignettes (MEDIA_DIR), non versionné
+│       └── crates/media/  # Crate interne : traitement et stockage des photos, sans code métier
 └── front/
     ├── Dockerfile      # Image de dev Node + pnpm
     └── application/    # Le projet Next.js (monté dans /app dans le conteneur)
@@ -78,6 +78,11 @@ rust-shop/
 Chaque partie suit le même schéma : un `Dockerfile` à la racine du dossier et le
 code dans `application/`. Seul `application/` est monté dans le conteneur, ce
 qui garde le code séparé de la configuration Docker.
+
+**Les fichiers uploadés sont hors du code**, dans `media/` à la racine. Le
+même dossier est monté dans le conteneur de l'api en dev et en prod : en
+prod, il survit ainsi aux déploiements (le code est remplacé, les photos
+restent). Il est à sauvegarder, sauf `media/cache/` qui se régénère.
 
 ## Environnement de dev (Docker)
 
@@ -105,6 +110,10 @@ Tout tourne dans Docker : rien à installer sur la machine hôte à part Docker.
   mount**, dans un volume nommé (`api-target`). C'est plus rapide et le dossier
   du code reste propre.
 - `api-cargo-registry` : un volume qui sert de cache des crates téléchargées.
+- `./media` → `/app/media` (bind mount ; chemin fixé dans `src/config.rs`) :
+  les fichiers uploadés, hors du code, comme en prod. Monté à l'intérieur du
+  bind mount `/app`, Docker crée pour cela un dossier vide
+  `api/application/media/` sur l'hôte (point de montage, ignoré par git).
 - Port **8080**. On a retenu 8080 parce que c'est le port courant d'un backend
   et qu'il ne provoque pas de conflit avec les outils JS, qui utilisent souvent
   3000.
@@ -188,10 +197,15 @@ ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 | `DATABASE_URL`        | api     | (dans `.env`)           | Connexion à Postgres                                                      |
 | `RUST_LOG`            | api     | `info`                  | Niveau de logs                                                            |
 | `CORS_ORIGINS`        | api     | `http://localhost:3000` | Origines autorisées à appeler l'API depuis le navigateur (séparées par `,`) |
-| `MEDIA_DIR`           | api     | `media`                 | Dossier des photos (originaux + vignettes), relatif au dossier de lancement. `/app/media` dans Docker → `api/application/media/` sur l'hôte |
 | `JWT_SECRET`          | api + front | **obligatoire**     | Secret de signature des tokens (HS256, 32 caractères min.). L'API signe et vérifie ; le serveur Next vérifie (proxy de l'admin, server actions). Générer avec `openssl rand -hex 32`. |
 | `API_URL`             | front   | `http://api:8080`       | API vue **depuis le serveur Next** (réseau Docker interne)                |
 | `NEXT_PUBLIC_API_URL` | front   | `http://localhost:8080` | API vue **depuis le navigateur**                                          |
+
+**Ce qui est identique dans tous les environnements n'est pas une variable
+d'environnement** : c'est une constante versionnée de `src/config.rs`
+(≈ `config/*.yaml` de Symfony), vérifiée à la compilation. Ex. :
+`MEDIA_DIR = "/app/media"`, le dossier des fichiers uploadés dans le
+conteneur (seul le dossier de l'hôte monté dessus change).
 
 **Toutes les variables d'environnement sont dans le `.env` à la racine du
 projet**, chargé dans les services `api` et `front` par `env_file: .env` dans
@@ -237,7 +251,6 @@ api/application/
 ├── Cargo.toml            # Workspace : l'API + les crates internes de crates/
 ├── build.rs              # Recompile quand une migration est ajoutée
 ├── migrations/           # Migrations SQL versionnées (<timestamp>_<nom>.sql)
-├── media/                # Photos (MEDIA_DIR), non versionné
 ├── crates/
 │   └── media/            # Traitement et stockage des photos, SANS AUCUN code métier (voir Photos)
 └── src/
@@ -245,6 +258,7 @@ api/application/
     ├── lib.rs            # La lib `api` : tous les modules (réutilisés par les binaires : fixtures, imports…)
     ├── app.rs            # Démarrage : logs, pool, migrations, CORS, routeur, serveur
     ├── state.rs          # AppState : état partagé (pool PgPool, clés JWT, Media)
+    ├── config.rs         # Configuration fixe et versionnée (≈ config/*.yaml de Symfony) : MEDIA_DIR…
     ├── error.rs          # AppError → réponse HTTP JSON (401, 403, 404, 409, 422…), `?` utilisable partout
     ├── pagination.rs     # Pagination par curseur (site) et par numéro de page (admin)
     ├── validation.rs     # Validation des formulaires (≈ contraintes Symfony), slugify
@@ -577,7 +591,7 @@ Un filtre = un nom + un format, déclarés dans `src/pictures/presets.rs` :
 
   ```nginx
   location /media/ {
-      root /chemin/vers/api;            # contient media/
+      root /chemin/vers/le/projet;      # contient media/ (le même dossier que celui monté dans l'api)
       try_files $uri @api;              # vignette absente → l'API la génère
       expires max;
   }
@@ -646,7 +660,7 @@ icargo test --workspace                         # tests (dont ceux de crates/med
 
 - ⚠️ **Vide les tables du catalogue** (`categories`, `products`,
   `product_categories`, `pictures`) **et le dossier des photos**
-  (`MEDIA_DIR`) avant de les remplir. Les commandes ne sont pas touchées.
+  (`/app/media`) avant de les remplir. Les commandes ne sont pas touchées.
 - **Photos générées** (dégradés de couleur) et passées par le même pipeline
   que les uploads : petite et grande photo pour chaque catégorie, 1 à 3
   photos pour les 100 premiers produits (`--product-pictures 500` pour en
@@ -1012,5 +1026,8 @@ Côté front :
   aurait fallu déplacer les fichiers à chaque changement de catégorie.
 - **Vignettes `product_card` générées à l'upload**, et à la demande si
   absentes. Photos servies avec un cache d'un an (`immutable`).
+- **Fichiers uploadés dans `media/` à la racine**, hors du code, montés dans
+  le conteneur de l'api (bind mount) : même fonctionnement en dev et en
+  prod, où ils survivent aux déploiements.
 - **Code de l'API dans une lib** (`src/lib.rs`) : les binaires (fixtures,
   imports) réutilisent le même code que le serveur.
