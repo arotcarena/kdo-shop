@@ -16,4 +16,8 @@
 
 mod support;
 
+mod auth;
+mod categories;
 mod pictures;
+mod products;
+mod users;

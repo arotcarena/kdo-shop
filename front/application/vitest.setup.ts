@@ -13,3 +13,14 @@ afterEach(() => {
 URL.createObjectURL = (object: Blob | MediaSource) =>
   `blob:test/${object instanceof File ? object.name : "blob"}`;
 URL.revokeObjectURL = () => {};
+
+// jsdom n'implémente pas <dialog>.showModal() / close() (Drawer du site) :
+// le strict nécessaire, ouverture par l'attribut `open` et événement `close`
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) {
+  this.setAttribute("open", "");
+};
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+  if (!this.hasAttribute("open")) return;
+  this.removeAttribute("open");
+  this.dispatchEvent(new Event("close"));
+};

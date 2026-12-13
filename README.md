@@ -930,6 +930,60 @@ front/application/src/
                                #   revalidation, requêtes TanStack, types, hooks, cn()
 ```
 
+## Politique de tests
+
+Ce qu'on teste, et à quel niveau. Les outils et les commandes sont décrits
+dans [Tests](#tests).
+
+| Partie | Unitaire | Intégration / composants | E2E |
+| --- | --- | --- | --- |
+| API | **Quasiment tout** : logique pure, validation, modèles, erreurs, crate `media` | **Les fonctionnalités importantes**, par HTTP sur une vraie base | — |
+| Front (site public) | **Quasiment tous les fonctionnements** (fonctions, lectures du catalogue…) | **Quasiment tous les fonctionnements** des composants client | **Les parcours les plus importants** |
+| Admin (front `/kfp-admin` et routes `/admin/*` de l'API) | **Pas de nouveaux tests** (voir ci-dessous) | **Pas de nouveaux tests** | — |
+
+- **On teste des fonctionnements, pas un rendu figé** : aucun snapshot. Un
+  test de composant vérifie ce que fait l'utilisateur (clic, saisie,
+  navigation) et ce qu'il obtient, et éventuellement que les **éléments
+  importants** sont présents (titre, prix, lien…). Pas la mise en page, les
+  classes CSS ni l'ordre de détails visuels susceptibles de changer.
+- **L'UX définitive n'est pas encore en place** : on ne teste que ce qui est
+  stable. Exemple : sur la fiche produit, le `h1` oui ; l'affichage et
+  l'ordre des photos, pas encore.
+- **Admin (décision du 13/12/2026)** : on n'écrit plus de nouveaux tests
+  pour l'admin, côté front comme côté API. Les tests existants sont gardés
+  et maintenus (un test qui casse est corrigé, pas supprimé). **Seule
+  exception, toujours testée : l'authentification et l'accès.** La
+  connexion fonctionne, et ni les routes `/admin/*` de l'API ni l'interface
+  `/kfp-admin` ne sont accessibles sans un token d'admin valide. Tests
+  correspondants : `tests/api/auth.rs` (toutes les routes `/admin/*` : sans
+  token, token invalide, d'un autre secret, expiré, sans le rôle),
+  `src/proxy.test.ts`, `src/lib/admin/session.test.ts` et
+  `src/components/admin/login/login.test.tsx`. Une nouvelle route `/admin/*`
+  doit être ajoutée à la liste de `tests/api/auth.rs`.
+- **Après chaque fonctionnalité** : écrire ses tests, mettre à jour ceux
+  qu'elle modifie, puis rejouer toute la suite (`make test`). Voir aussi
+  les règles permanentes de `CLAUDE.md`.
+
+### Pas encore en place
+
+- **Tests E2E** (Playwright) et **tests de charge** (k6) : l'outillage est
+  prêt (un test de chaque), l'écriture des tests est reportée.
+- **Admin** : pas de nouveaux tests, sauf authentification et accès (voir plus haut).
+
+Parcours E2E prévus (liste non exhaustive), à écrire au fur et à mesure que
+les fonctionnalités et l'UX définitive arrivent :
+
+| Parcours | Statut de la fonctionnalité |
+| --- | --- |
+| Affichage des produits (listing d'une catégorie, fiche produit : `h1`, prix) | Existe |
+| Navigation dans les catégories et vers les produits, **sur desktop et sur mobile** | Existe |
+| Pagination (« Voir plus ») | Existe |
+| Filtres | À venir |
+| Tri | À venir |
+| Panier (ajout, quantités, suppression, persistance) | À venir |
+| Formulaire de checkout | À venir |
+| Produits suggérés | À venir |
+
 ## Tests
 
 ### Stack
@@ -953,14 +1007,14 @@ rien à installer sur la machine, mêmes commandes en local et en CI.
 
 | Commande | Suite | Services démarrés | Durée mesurée¹ |
 | --- | --- | --- | --- |
-| `make test-api-unit` | API, unitaires (12 tests) | aucun | 2,1 s |
-| `make test-front-unit` | Front, unitaires (4 tests) | aucun | 1,3 s |
-| `make test-unit` | Tous les unitaires (API et front en parallèle) | aucun | 2,7 s |
-| `make test-api-integration` | API, intégration (1 test) | base de test | 7,9 s (base arrêtée) / 1,9 s (base démarrée) |
-| `make test-front-components` | Front, composants (5 tests) | aucun | 2,1 s |
-| `make test-front` | Front, unitaires et composants (un seul passage de Vitest) | aucun | 2,2 s |
+| `make test-api-unit` | API, unitaires (85 tests, dont 34 de la crate `media`) | aucun | 2,4 s |
+| `make test-front-unit` | Front, unitaires (73 tests) | aucun | 2,3 s |
+| `make test-unit` | Tous les unitaires (API et front en parallèle) | aucun | 3,8 s |
+| `make test-api-integration` | API, intégration (53 tests) | base de test | 6,6 s (base démarrée) |
+| `make test-front-components` | Front, composants (32 tests) | aucun | 4,5 s |
+| `make test-front` | Front, unitaires et composants (un seul passage de Vitest) | aucun | 5,9 s |
 | `make test-e2e` | E2E (1 test) | base, API, front | 28 s |
-| `make test` | Toute la suite fonctionnelle, hors charge (unitaires, intégration et composants en parallèle, puis E2E) | base, API, front | 33 à 44 s |
+| `make test` | Toute la suite fonctionnelle, hors charge (unitaires, intégration et composants en parallèle, puis E2E) | base, API, front | ~41 s |
 | `make test-all` | Absolument tout : suite fonctionnelle, puis charge | base, API, front, API release | ~80 s (+ ~1 min 15 si le code de l'API a changé : voir ci-dessous) |
 | `make test-perf` | Charge (k6, 20 s de charge) | base, API release | 36 à 41 s (+ ~1 min 15 si le code de l'API a changé) |
 | `make coverage-api` | Couverture API (unitaires + intégration) | base de test | 4 à 9 s (2 min 30 au premier lancement : compilation instrumentée) |
@@ -1052,9 +1106,9 @@ couverture sert à repérer le code non testé, pas à viser un pourcentage.
   lieu de plusieurs minutes. Si un rapport semble incohérent après un gros
   changement (fichier supprimé…), repartir de zéro :
   `docker compose -f compose.test.yaml run --rm --no-deps -T api-test cargo llvm-cov clean --workspace`.
-- Point de départ mesuré : API 41,5 % des lignes (dont la crate `media`
-  bien couverte, ~90 % sur le rangement et le pipeline), front 6,8 %. La
-  couverture du code existant fait l'objet de la prochaine tâche.
+- Point de départ mesuré (avant la mise à niveau de la couverture) : API
+  41,5 % des lignes, front 6,8 %. Voir [Politique de tests](#politique-de-tests)
+  pour ce qui est couvert aujourd'hui.
 
 ### Écrire un test
 
@@ -1064,7 +1118,9 @@ couverture sert à repérer le code non testé, pas à viser un pourcentage.
   `api/application/tests/api/` (ex. `pictures.rs`), déclaré dans
   `tests/api/main.rs`. Un seul binaire de test pour tous : compilé et lié
   une fois. Outils dans `tests/api/support/` : `TestApp::new(db)` (l'API
-  complète), `admin_token()`, `send_json`, `send_files` (multipart), `png`.
+  complète), `admin()` / `visitor()` (clients HTTP connecté ou anonyme, avec
+  `create_category`, `create_product_in`, `upload`…), `token_for(email,
+  roles)`, `stored_files()` (fichiers sur le disque), `png` / `jpeg`.
 
   ```rust
   #[sqlx::test]
@@ -1080,7 +1136,14 @@ couverture sert à repérer le code non testé, pas à viser un pourcentage.
   pas les détails internes : les tests survivent aux refactorisations.
 - **Front** : `*.test.ts` (fonction pure) ou `*.test.tsx` (composant) à côté
   du fichier testé. Pour les composants, requêtes par rôle et nom
-  accessible (`getByRole("button", { name: … })`) et `userEvent`.
+  accessible (`getByRole("button", { name: … })`) et `userEvent`. Du code
+  non React qui a besoin du navigateur (cookies, `window.location`) reste en
+  `*.test.ts`, avec `// @vitest-environment jsdom` en tête de fichier.
+  Outils partagés dans `src/test/` (exclus de la couverture et du garde-fou
+  ESLint) : `renderWithQuery` / `renderHookWithQuery` (QueryClient neuf par
+  test), `mockApi` (fausse API à la place de `fetch`, qui garde la liste des
+  requêtes reçues), `signToken` (JWT signé comme ceux de l'API).
+  `vitest.setup.ts` complète jsdom (`<dialog>.showModal`, URLs d'objets).
 - **E2E** : `e2e/tests/*.spec.ts`, sur les données des fixtures. Pas
   d'attente fixe (`waitForTimeout`) : les assertions de Playwright
   attendent d'elles-mêmes.

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { PRICE_PATTERN, centsToInput, inputToCents } from "./form-values";
+import {
+  PRICE_PATTERN,
+  SLUG_PATTERN,
+  centsToInput,
+  inputToCents,
+  isoToLocalInput,
+  localInputToIso,
+} from "./form-values";
 
 describe("prix : saisie en euros ↔ centimes de l'API", () => {
   it("convertit une saisie en centimes, sans erreur d'arrondi des flottants", () => {
@@ -28,5 +35,30 @@ describe("prix : saisie en euros ↔ centimes de l'API", () => {
     expect(PRICE_PATTERN.test("12,90")).toBe(true);
     expect(PRICE_PATTERN.test("12,905")).toBe(false);
     expect(PRICE_PATTERN.test("12 €")).toBe(false);
+  });
+});
+
+describe("date de fin de remise : ISO (UTC) ↔ champ datetime-local", () => {
+  it("affiche l'heure locale au format du champ, et rien sans date", () => {
+    expect(isoToLocalInput(null)).toBe("");
+    expect(isoToLocalInput("2030-06-01T12:00:00Z")).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
+  });
+
+  it("retrouve la même date après un aller-retour", () => {
+    const iso = "2030-06-01T12:30:00.000Z";
+    expect(localInputToIso(isoToLocalInput(iso))).toBe(iso);
+  });
+
+  it("un champ vide signifie « sans date de fin »", () => {
+    expect(localInputToIso("")).toBeNull();
+  });
+});
+
+describe("slug", () => {
+  it("accepte les mêmes slugs que l'API", () => {
+    for (const slug of ["bougie", "bougie-parfumee-2", "a1"]) expect(SLUG_PATTERN.test(slug)).toBe(true);
+    for (const slug of ["", "-a", "a-", "a--b", "Bougie", "bougie parfumée", "a_b"]) {
+      expect(SLUG_PATTERN.test(slug)).toBe(false);
+    }
   });
 });

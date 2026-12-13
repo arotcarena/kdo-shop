@@ -42,8 +42,11 @@ Où écrire les tests (voir la section « Tests » du README pour le détail) :
 
 ## Règles permanentes
 
-Ces règles s'appliquent une fois la couverture initiale du code existant mise
-à niveau (tâche dédiée, à venir) :
+Ces règles s'appliquent dès maintenant. Ce qu'on teste, et à quel niveau :
+section « Politique de tests » du README. En particulier : **aucun nouveau
+test pour l'admin** (front et routes `/admin/*` de l'API), sauf
+l'authentification et l'accès (toute nouvelle route `/admin/*` va dans la
+liste de `tests/api/auth.rs`). E2E et charge : reportés.
 
 - Toute nouvelle fonctionnalité doit systématiquement être accompagnée des
   tests pertinents.

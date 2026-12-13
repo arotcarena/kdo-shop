@@ -110,3 +110,52 @@ fn validate(patch: &ProductPatch) -> AppResult<()> {
     }
     violations.into_result()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn violations(json: &str) -> Vec<(&'static str, String)> {
+        let patch: ProductPatch = serde_json::from_str(json).unwrap();
+        match validate(&patch) {
+            Ok(()) => vec![],
+            Err(AppError::Validation(violations)) => violations.into_iter().map(|v| (v.field, v.message)).collect(),
+            Err(_) => panic!("erreur inattendue"),
+        }
+    }
+
+    #[test]
+    fn a_valid_patch_passes() {
+        assert!(violations("{}").is_empty());
+        assert!(
+            violations(r#"{"slug": "bougie-2", "designation": "Bougie", "priceStandard": 0, "priceDiscount": null}"#)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn every_invalid_field_is_reported() {
+        let long = "a".repeat(SHORT_TEXT_MAX + 1);
+        let json = format!(
+            r#"{{"slug": "Pas Valide", "designation": "", "metaTitle": "{long}", "priceStandard": -1, "priceDiscount": -5}}"#
+        );
+        let fields: Vec<&str> = violations(&json).iter().map(|(field, _)| *field).collect();
+        assert_eq!(fields, ["slug", "designation", "metaTitle", "priceStandard", "priceDiscount"]);
+    }
+
+    #[test]
+    fn long_texts_are_bounded() {
+        let json = format!(r#"{{"longDescription": "{}"}}"#, "a".repeat(LONG_TEXT_MAX + 1));
+        assert_eq!(violations(&json), [("longDescription", format!("{LONG_TEXT_MAX} caractères maximum."))]);
+    }
+
+    #[test]
+    fn trim_only_touches_sent_values() {
+        let mut value = Some("  Bougie  ".to_owned());
+        trim(&mut value);
+        assert_eq!(value.as_deref(), Some("Bougie"));
+        let mut absent = None;
+        trim(&mut absent);
+        assert_eq!(absent, None);
+    }
+}

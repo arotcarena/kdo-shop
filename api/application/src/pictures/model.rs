@@ -75,3 +75,34 @@ macro_rules! admin_picture_json {
         )
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_slot_is_read_from_the_url_and_gives_its_size() {
+        let slot = |s: &str| serde_json::from_value::<CategorySlot>(serde_json::json!(s));
+        assert_eq!(slot("small").unwrap().size(), presets::CATEGORY_SMALL);
+        assert_eq!(slot("large").unwrap().size(), presets::CATEGORY_LARGE);
+        assert!(slot("medium").is_err());
+        assert!(slot("Small").is_err());
+    }
+
+    #[test]
+    fn pictures_order_requires_the_ids() {
+        assert!(serde_json::from_str::<PicturesOrder>("{}").is_err());
+        assert!(serde_json::from_str::<PicturesOrder>(r#"{"pictureIds": [], "extra": 1}"#).is_err());
+        let order: PicturesOrder = serde_json::from_str(r#"{"pictureIds": []}"#).unwrap();
+        assert!(order.picture_ids.is_empty());
+    }
+
+    #[test]
+    fn sql_json_macros_list_the_expected_keys() {
+        assert_eq!(picture_json!("pi"), "json_build_object('file', pi.file, 'alt', pi.alt)");
+        let admin = admin_picture_json!("x");
+        for key in ["'id', x.id", "'name', x.name", "'alt', x.alt", "'file', x.file", "'size', x.size", "'position', x.position"] {
+            assert!(admin.contains(key), "{key}");
+        }
+    }
+}

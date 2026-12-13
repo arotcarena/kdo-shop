@@ -134,3 +134,66 @@ impl ProductPatch {
             || self.price_discount_expires_at.is_some()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn patch(json: &str) -> ProductPatch {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn patch_reads_only_the_fields_sent() {
+        let p = patch(r#"{"designation": "Bougie", "priceStandard": 1290}"#);
+        assert_eq!(p.designation.as_deref(), Some("Bougie"));
+        assert_eq!(p.price_standard, Some(1290));
+        assert!(p.slug.is_none() && p.category_ids.is_none() && p.price_discount.is_none());
+    }
+
+    #[test]
+    fn patch_distinguishes_a_removed_discount_from_an_untouched_one() {
+        assert_eq!(patch("{}").price_discount, None);
+        assert_eq!(patch(r#"{"priceDiscount": null}"#).price_discount, Some(None));
+        assert_eq!(patch(r#"{"priceDiscount": 990}"#).price_discount, Some(Some(990)));
+        assert_eq!(patch(r#"{"priceDiscountExpiresAt": null}"#).price_discount_expires_at, Some(None));
+        let date = patch(r#"{"priceDiscountExpiresAt": "2030-01-01T00:00:00Z"}"#).price_discount_expires_at;
+        assert_eq!(date.flatten().map(|d| d.to_rfc3339()).as_deref(), Some("2030-01-01T00:00:00+00:00"));
+    }
+
+    #[test]
+    fn patch_refuses_unknown_fields() {
+        // Une faute de frappe dans le front ne doit pas passer inaperçue
+        assert!(serde_json::from_str::<ProductPatch>(r#"{"designaton": "x"}"#).is_err());
+        assert!(serde_json::from_str::<ProductPatch>(r#"{"id": "x"}"#).is_err());
+    }
+
+    #[test]
+    fn column_changes_exclude_categories() {
+        assert!(!patch("{}").has_column_changes());
+        // Les catégories sont dans une autre table
+        assert!(!patch(r#"{"categoryIds": []}"#).has_column_changes());
+        for json in [
+            r#"{"slug": "a"}"#,
+            r#"{"designation": "a"}"#,
+            r#"{"shortDescription": ""}"#,
+            r#"{"longDescription": ""}"#,
+            r#"{"metaTitle": ""}"#,
+            r#"{"metaDescription": ""}"#,
+            r#"{"priceStandard": 0}"#,
+            r#"{"priceDiscount": null}"#,
+            r#"{"priceDiscountExpiresAt": null}"#,
+        ] {
+            assert!(patch(json).has_column_changes(), "{json}");
+        }
+    }
+
+    #[test]
+    fn price_is_exposed_as_an_object_in_camel_case() {
+        let price = Price { standard: 1290, discount: Some(990), discount_expires_at: None };
+        assert_eq!(
+            serde_json::to_value(price).unwrap(),
+            serde_json::json!({ "standard": 1290, "discount": 990, "discountExpiresAt": null })
+        );
+    }
+}

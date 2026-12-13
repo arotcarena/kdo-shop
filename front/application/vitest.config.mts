@@ -39,7 +39,8 @@ export default defineConfig({
       provider: "v8",
       reportsDirectory: "coverage",
       include: ["src/**/*.{ts,tsx}"],
-      exclude: ["src/**/*.test.{ts,tsx}", "src/components/admin/ui/**"],
+      // src/test : outils partagés des tests
+      exclude: ["src/**/*.test.{ts,tsx}", "src/test/**", "src/components/admin/ui/**"],
       // text-summary : console ; html : rapport local ; lcov : CI (Codecov, SonarQube…)
       reporter: ["text-summary", "html", "lcov"],
     },

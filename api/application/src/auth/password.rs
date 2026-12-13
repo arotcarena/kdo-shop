@@ -52,3 +52,33 @@ pub async fn verify(password: String, hash: Option<String>) -> Result<bool, AppE
     .await
     .map_err(|_| AppError::Internal("vérification du mot de passe"))?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hash_then_verify() {
+        let hash = hash("correct horse".into()).await.unwrap();
+        assert!(hash.starts_with("$argon2id$"));
+        assert!(verify("correct horse".into(), Some(hash.clone())).await.unwrap());
+        assert!(!verify("Correct horse".into(), Some(hash)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn each_hash_has_its_own_salt() {
+        assert_ne!(hash("same".into()).await.unwrap(), hash("same".into()).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn unknown_user_never_matches() {
+        // Même le mot de passe du hash factice ne doit pas ouvrir de session
+        assert!(!verify("dummy-password-for-constant-time".into(), None).await.unwrap());
+        assert!(!verify("password".into(), None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn unreadable_stored_hash_is_an_internal_error() {
+        assert!(matches!(verify("password".into(), Some("pas-un-hash".into())).await, Err(AppError::Internal(_))));
+    }
+}
