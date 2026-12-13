@@ -6,9 +6,9 @@
 # d'échec). Voir la section « Tests » du README.
 
 .DEFAULT_GOAL := help
-.PHONY: help test-all test test-front test-unit test-api-unit test-front-unit test-api-integration \
+.PHONY: help lint lint-api lint-front test-all test test-front test-unit test-api-unit test-front-unit test-api-integration \
         test-front-components test-e2e test-perf coverage coverage-api coverage-front \
-        test-deps test-env-down
+        test-deps test-deps-front test-deps-e2e test-env-down
 
 # Les fichiers créés dans les conteneurs appartiennent à l'utilisateur courant
 export USER_UID ?= $(shell id -u)
@@ -29,6 +29,17 @@ API_DB     := $(TEST) run --rm -T api-test
 
 help: ## Liste des commandes
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2}'
+
+# --- Qualité -----------------------------------------------------------------
+
+lint: ## Qualité du code : Clippy (API) et ESLint (front), en parallèle
+	$(MAKE) --no-print-directory --output-sync=target -j2 lint-api lint-front
+
+lint-api: ## API : Clippy sur tout le workspace, tests compris ; un avertissement fait échouer
+	$(API_ALONE) cargo clippy --workspace --all-targets -- -D warnings
+
+lint-front: ## Front : ESLint
+	$(FRONT) pnpm lint
 
 # --- Suites -----------------------------------------------------------------
 
@@ -95,8 +106,12 @@ coverage-front: ## Front : couverture (unitaires + composants) → front/applica
 
 # --- Environnement ------------------------------------------------------------
 
-test-deps: ## Installe les dépendances des tests (CI, ou après un changement de lockfile)
+test-deps: test-deps-front test-deps-e2e ## Installe les dépendances des tests (CI, ou après un changement de lockfile)
+
+test-deps-front: ## Dépendances du front (lint, tests Vitest)
 	$(FRONT) pnpm install --frozen-lockfile
+
+test-deps-e2e: ## Dépendances des tests E2E (Playwright)
 	$(TEST) run --rm --no-deps -T --entrypoint "" e2e npm ci --no-audit --no-fund
 
 test-env-down: ## Arrête l'environnement de test (base et fichiers de test effacés)

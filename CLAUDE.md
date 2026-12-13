@@ -25,6 +25,7 @@ contre la base ou les fichiers de dev**.
 | `make test-perf` | Charge (k6, API en release) | ~40 s (+ ~1 min 15 de compilation release si le code de l'API a changé) |
 | `make test-all` | Tout : suite fonctionnelle puis charge | ~80 s |
 | `make coverage` | Couverture API + front | ~10 s |
+| `make lint` | Clippy (`-D warnings`) + ESLint, comme le job `quality` de la CI | ~10 s |
 
 Où écrire les tests (voir la section « Tests » du README pour le détail) :
 

@@ -66,6 +66,7 @@ rust-shop/
 ├── compose.test.yaml   # L'environnement de TEST (base, api, front, Playwright, k6), versionné
 ├── .env.test           # Variables de l'environnement de test, versionné (aucun secret)
 ├── Makefile            # Point d'entrée des tests : `make help`
+├── .github/workflows/  # CI (tests.yml) et déploiement manuel (autodeploy.yml)
 ├── CLAUDE.md           # Instructions permanentes des agents IA (dont les règles de tests)
 ├── .env                # TOUTES les variables d'environnement (UID/GID, Postgres, RUST_LOG, CORS, URLs de l'API…), non versionné
 ├── bash_aliases.sh     # Raccourcis pour lancer les commandes dans les conteneurs
@@ -74,10 +75,12 @@ rust-shop/
 ├── media/              # Fichiers uploadés (photos…) et vignettes, monté dans /app/media de l'api, non versionné
 ├── api/
 │   ├── Dockerfile      # Image de dev Rust
+│   ├── Dockerfile.prod # Image de prod (binaire release seul)
 │   └── application/    # Le projet Cargo (monté dans /app dans le conteneur)
 │       └── crates/media/  # Crate interne : traitement et stockage des photos, sans code métier
 └── front/
     ├── Dockerfile      # Image de dev Node + pnpm
+    ├── Dockerfile.prod # Image de prod (next build)
     └── application/    # Le projet Next.js (monté dans /app dans le conteneur)
 ```
 
@@ -1019,7 +1022,8 @@ rien à installer sur la machine, mêmes commandes en local et en CI.
 | `make test-perf` | Charge (k6, 20 s de charge) | base, API release | 36 à 41 s (+ ~1 min 15 si le code de l'API a changé) |
 | `make coverage-api` | Couverture API (unitaires + intégration) | base de test | 4 à 9 s (2 min 30 au premier lancement : compilation instrumentée) |
 | `make coverage-front` | Couverture front (unitaires + composants) | aucun | 3,4 s |
-| `make test-deps` | Installe les dépendances des tests (CI) | | |
+| `make lint` | Qualité : Clippy (`-D warnings`) et ESLint, en parallèle (`lint-api`, `lint-front` séparément) | aucun | ~10 s |
+| `make test-deps` | Installe les dépendances des tests (CI). `test-deps-front` / `test-deps-e2e` séparément | | |
 | `make test-env-down` | Arrête l'environnement de test (tout est effacé) | | |
 
 ¹ Commande complète (démarrage des conteneurs compris), dépendances déjà
@@ -1154,27 +1158,152 @@ couverture sert à repérer le code non testé, pas à viser un pourcentage.
   reproduit le bug des positions en double, vérifié en réintroduisant
   l'ancien code (échec 3 fois sur 3).
 
-### CI (GitHub Actions, à venir)
+### CI : qualité et tests (`.github/workflows/tests.yml`)
 
-L'infrastructure est prête pour une CI sous Linux avec Docker :
+Lancé sur chaque pull request vers `main` (et à chaque push sur `main`).
+**Doit passer pour pouvoir merger** : à activer dans GitHub, voir plus bas.
+Deux jobs en parallèle, qui ne font qu'appeler le `Makefile` (mêmes
+commandes qu'en local) :
 
-- Commandes non interactives (`run -T`), code de sortie ≠ 0 en cas
-  d'échec, configuration par variables d'environnement (`.env.test`
-  versionné, `CI=true` active les rapports JUnit et HTML de Playwright dans
-  `e2e/results/` et `e2e/report/`).
-- Étapes : `make test-deps`, puis `make test-unit`,
-  `make test-api-integration`, `make test-front-components`, et `make
-  coverage` pour les rapports LCOV. `make test-e2e` est possible (~30 s une
-  fois l'image Playwright en cache).
-- **Limites à prévoir** :
-  - `compose.yaml` (dev) n'est pas versionné, mais `compose.test.yaml` ne
-    dépend pas de lui.
-  - Les caches (volumes Docker de compilation et de paquets) sont vides sur
-    un runner neuf : chaque pipeline recompile tout (plusieurs minutes),
-    construit les images (dont `cargo-llvm-cov`) et les retélécharge.
-    Choix assumé : pas de cache CI à maintenir.
-  - Les tests de charge sont à lancer sur une machine dédiée et stable :
-    sur un runner partagé, les durées varient trop pour des seuils fiables.
+| Job | Commandes | Ce qui est vérifié |
+| --- | --- | --- |
+| `quality` | `make test-deps-front`, `make lint` | Clippy sur toute l'API, tests compris (`-D warnings` : un avertissement fait échouer) et ESLint |
+| `tests` | `make test-deps`, `make test` | Unitaires, intégration, composants, puis E2E. En cas d'échec, le rapport Playwright est joint au run (artefact `e2e-report`, gardé 7 jours) |
+
+- Un nouveau push sur la même branche annule la vérification en cours.
+- **Tests de charge exclus** : sur un runner partagé, les durées varient
+  trop pour des seuils fiables. Les lancer à la main (`make test-perf`)
+  après une modification qui touche aux performances.
+- **Aucun cache entre deux pipelines** (choix assumé : rien à maintenir).
+  Chaque run reconstruit les images de test (dont `cargo-llvm-cov`) et
+  recompile l'API : compter plusieurs minutes par job.
+- **Rendre le passage obligatoire** (une fois, dans GitHub) : Settings →
+  Branches (ou Rules → Rulesets) → règle sur `main` → *Require a pull
+  request before merging* et *Require status checks to pass*, avec les
+  checks `quality` et `tests`. Ils n'apparaissent dans la liste qu'après une
+  première exécution du workflow.
+
+## Déploiement (`.github/workflows/autodeploy.yml`)
+
+Workflow **manuel uniquement** : onglet Actions → *Autodeploy* → *Run
+workflow*. Repris de notaire-martin.
+
+1. **`build_and_push_images`** : construit une image par application et les
+   pousse sur `ghcr.io` avec les tags `latest` et la date (`20261213-1830`) ;
+   seules les 5 dernières versions de chaque image sont gardées.
+   - `ghcr.io/arotcarena/kdo-shop-api` (`api/Dockerfile.prod`) : compilation
+     en release (LTO), puis une image Debian minimale avec le seul binaire
+     (~90 Mo). Pas les fixtures (elles vident le catalogue).
+   - `ghcr.io/arotcarena/kdo-shop-front` (`front/Dockerfile.prod`) :
+     `next build`, puis une image avec le résultat et les seules
+     dépendances de production (~700 Mo).
+   - Les images de dev (`Dockerfile`) ne sont pas touchées.
+2. **`deploy`** : en SSH sur le serveur, dans `SERVER_PROJECT_DIR` :
+   `docker compose pull api front` ; démarrage de ce qui ne tourne pas (la
+   base au premier déploiement) ; **recréation d'`api` et `front`**, en
+   attendant qu'ils soient *healthy* (sinon le déploiement échoue) ; puis
+   `up -d --remove-orphans` et `docker image prune`. **Pas de `down`** : la
+   base n'est jamais arrêtée. **Les migrations sont appliquées par l'API à
+   son démarrage** : aucune étape dédiée.
+
+### Le build du front a besoin de l'API
+
+`next build` prérend le menu et les pages catégorie en appelant l'API
+(`API_URL`). Le workflow le fait **contre l'API de prod**
+(`PUBLIC_API_URL`) : le site est prérendu avec les vraies données. Si elle
+ne répond pas, le workflow **s'arrête avant de builder**, plutôt que de
+déployer un site sans catalogue.
+
+**Premier déploiement** : l'API de prod n'existe pas encore. Cocher
+**`first_deploy`** au lancement : le front est alors buildé contre une API
+temporaire, lancée dans le runner à partir de l'image qui vient d'être
+construite, sur une base vide (comme la base de prod à ce moment-là). Les
+catégories créées ensuite dans l'admin apparaissent sur le site par la
+revalidation habituelle. Les déploiements suivants se font case décochée.
+
+`NEXT_PUBLIC_API_URL` (inscrite dans le JS du navigateur) vaut aussi
+`PUBLIC_API_URL`. Au runtime, le serveur Next utilise l'`API_URL` du `.env`
+du serveur (réseau Docker interne).
+
+### Configuration GitHub
+
+Settings → Secrets and variables → Actions :
+
+| Nom | Type | Valeur |
+| --- | --- | --- |
+| `SSH_PRIVATE_KEY` | Secret | Clé privée SSH (complète, lignes `BEGIN`/`END` comprises) dont la clé publique est dans `~/.ssh/authorized_keys` de `SERVER_USER` |
+| `SERVER_HOST` | Secret | Adresse (IP ou nom) du serveur |
+| `SERVER_USER` | Secret | Utilisateur SSH, membre du groupe `docker` |
+| `SERVER_PROJECT_DIR` | Secret | Dossier du projet sur le serveur (contient `compose.yaml` et `.env`) |
+| `PUBLIC_API_URL` | **Variable** (onglet *Variables*) | URL publique de l'API, sans `/` final (ex. `https://api.kdo-shop.fr`). Pas secrète : elle est dans le JS du site |
+
+Le push sur `ghcr.io` utilise le `GITHUB_TOKEN` du workflow : rien à créer.
+
+### Sur le serveur
+
+Comme pour notaire-martin, le `compose.yaml` et le `.env` du serveur ne
+sont **pas versionnés** : ils sont créés à la main dans
+`SERVER_PROJECT_DIR`. Le workflow attend des services nommés **`api`** et
+**`front`**. Forme attendue :
+
+```yaml
+services:
+  api:
+    image: ghcr.io/arotcarena/kdo-shop-api:latest
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      database:
+        condition: service_healthy
+    volumes:
+      # Photos : hors des conteneurs, survivent aux déploiements (à sauvegarder, sauf cache/)
+      - ./media:/app/media
+    # Publication sur l'hôte à adapter au reverse-proxy (HTTPS)
+    ports:
+      - "127.0.0.1:8080:8080"
+
+  front:
+    image: ghcr.io/arotcarena/kdo-shop-front:latest
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  database:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - database-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  database-data:
+```
+
+`.env` du serveur : `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
+`DATABASE_URL` (`postgres://…@database:5432/…`), `JWT_SECRET` (secret de
+prod, `openssl rand -hex 32`), `CORS_ORIGINS` (URL publique du site),
+`RUST_LOG=info`, `API_URL=http://api:8080`, `NEXT_PUBLIC_API_URL` (même
+valeur que `PUBLIC_API_URL`).
+
+- Le dossier `./media` doit être accessible en écriture à l'UID **1000**
+  (utilisateur du conteneur de l'API) : `sudo chown -R 1000:1000 media`.
+- Si les paquets `ghcr.io` sont privés, le serveur doit être connecté au
+  registre une fois : `docker login ghcr.io` (utilisateur GitHub + token
+  avec le droit `read:packages`).
+- **À prévoir** : un moyen de créer le premier administrateur en prod (les
+  fixtures, qui le font en dev, vident aussi le catalogue et ne sont pas
+  dans l'image).
 
 ## Règles de performance
 
@@ -1293,3 +1422,13 @@ Côté front :
   prod, où ils survivent aux déploiements.
 - **Code de l'API dans une lib** (`src/lib.rs`) : les binaires (fixtures,
   imports) réutilisent le même code que le serveur.
+- **CI GitHub Actions** : `tests.yml` (jobs `quality` et `tests`) obligatoire
+  avant merge sur `main`, sans les tests de charge ; `autodeploy.yml`
+  manuel (images `ghcr.io` + SSH), repris de notaire-martin.
+- **Images de prod séparées** (`Dockerfile.prod`, en deux étapes) : l'API
+  n'embarque que son binaire, le front que son build et ses dépendances de
+  production. Les images de dev ne sont pas touchées.
+- **Front de prod buildé contre l'API de prod** (prérendu avec les vraies
+  données) ; premier déploiement explicite (`first_deploy`, API temporaire
+  sur base vide) plutôt que détecté, pour qu'une panne de l'API ne déploie
+  jamais un site vide.

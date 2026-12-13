@@ -1,0 +1,4 @@
+# Contexte de build de l'image de prod (Dockerfile.prod) : uniquement les sources
+application/target
+application/coverage
+application/media

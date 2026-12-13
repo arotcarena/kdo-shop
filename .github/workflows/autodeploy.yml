@@ -1,0 +1,178 @@
+# Déploiement en production, lancé À LA MAIN (onglet Actions → Autodeploy →
+# Run workflow). Repris de notaire-martin.
+#
+# 1. build_and_push_images : une image par application (api, front), poussée
+#    sur ghcr.io avec les tags `latest` et la date.
+# 2. deploy : en SSH sur le serveur, pull des images et recréation des
+#    conteneurs api et front (la base n'est jamais arrêtée).
+#
+# Le build du front PRÉREND le site en appelant l'API : il est fait contre
+# l'API de prod (variable PUBLIC_API_URL). Au tout premier déploiement, elle
+# n'existe pas encore : cocher « first_deploy », le front est alors buildé
+# contre une API temporaire lancée ici, sur une base vide (comme la base de
+# prod à ce moment-là).
+#
+# Voir la section « Déploiement » du README (secrets, compose.yaml du serveur).
+name: Autodeploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      first_deploy:
+        description: "Premier déploiement : l'API de prod n'existe pas encore (front buildé contre une API temporaire, catalogue vide)"
+        type: boolean
+        default: false
+
+env:
+  API_IMAGE: ghcr.io/arotcarena/kdo-shop-api
+  FRONT_IMAGE: ghcr.io/arotcarena/kdo-shop-front
+
+jobs:
+  build_and_push_images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # GITHUB_TOKEN (no PAT): can create the package on first push and push to it afterwards,
+    # since a package pushed from this workflow is linked to this repo
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check configuration
+        env:
+          PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL }}
+        run: |
+          if [ -z "$PUBLIC_API_URL" ]; then
+            echo "::error::Variable PUBLIC_API_URL manquante (Settings → Secrets and variables → Actions → Variables)"
+            exit 1
+          fi
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Generate date tag
+        run: echo "DATE_TAG=$(date +'%Y%m%d-%H%M')" >> $GITHUB_ENV
+
+      # --- API -----------------------------------------------------------------
+
+      - name: Build API image
+        run: docker build -f api/Dockerfile.prod -t $API_IMAGE:latest -t $API_IMAGE:$DATE_TAG ./api
+
+      # --- API utilisée par le build du front ------------------------------------
+
+      # Cas normal : l'API de prod, qui doit répondre (sinon on s'arrête là,
+      # plutôt que de déployer un site prérendu sans catalogue)
+      - name: Check production API (build-time data source)
+        if: ${{ !inputs.first_deploy }}
+        env:
+          PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL }}
+        run: |
+          if ! curl -fsS --retry 3 --retry-delay 5 "$PUBLIC_API_URL/health"; then
+            echo "::error::L'API de prod ($PUBLIC_API_URL) ne répond pas : impossible de prérendre le front. Premier déploiement ? Relancer en cochant first_deploy."
+            exit 1
+          fi
+          echo "BUILD_API_URL=$PUBLIC_API_URL" >> $GITHUB_ENV
+
+      # Premier déploiement : API temporaire (l'image qui vient d'être
+      # construite) sur une base vide, comme la base de prod à ce moment-là
+      - name: Start temporary API (first deploy)
+        if: ${{ inputs.first_deploy }}
+        run: |
+          docker network create build-api
+          docker run -d --name build-db --network build-api \
+            -e POSTGRES_USER=build -e POSTGRES_PASSWORD=build -e POSTGRES_DB=build postgres:18
+          timeout 60 sh -c 'until docker exec build-db pg_isready -U build -d build -q; do sleep 1; done'
+          docker run -d --name build-api --network build-api -p 8080:8080 \
+            -e DATABASE_URL=postgres://build:build@build-db:5432/build \
+            -e JWT_SECRET=$(openssl rand -hex 32) \
+            $API_IMAGE:latest
+          timeout 60 sh -c 'until curl -fsS http://localhost:8080/health; do sleep 1; done'
+          echo "BUILD_API_URL=http://localhost:8080" >> $GITHUB_ENV
+
+      # --- Front -----------------------------------------------------------------
+
+      # --network host : le build atteint l'API temporaire sur localhost
+      - name: Build front image
+        env:
+          PUBLIC_API_URL: ${{ vars.PUBLIC_API_URL }}
+        run: |
+          docker build --network host -f front/Dockerfile.prod \
+            --build-arg API_URL=$BUILD_API_URL \
+            --build-arg NEXT_PUBLIC_API_URL=$PUBLIC_API_URL \
+            -t $FRONT_IMAGE:latest -t $FRONT_IMAGE:$DATE_TAG ./front
+
+      - name: Stop temporary API (first deploy)
+        if: ${{ always() && inputs.first_deploy }}
+        run: docker rm -f build-api build-db || true
+
+      # --- Push ------------------------------------------------------------------
+
+      - name: Push Docker images
+        run: |
+          docker push $API_IMAGE:latest
+          docker push $API_IMAGE:$DATE_TAG
+          docker push $FRONT_IMAGE:latest
+          docker push $FRONT_IMAGE:$DATE_TAG
+
+      # keep only the 5 most recent image versions per package (latest + date tag share the same version)
+      - name: Delete old API image versions
+        uses: actions/delete-package-versions@v5
+        continue-on-error: true # a cleanup failure must not block the deploy
+        with:
+          package-name: kdo-shop-api
+          package-type: container
+          min-versions-to-keep: 5
+
+      - name: Delete old front image versions
+        uses: actions/delete-package-versions@v5
+        continue-on-error: true # a cleanup failure must not block the deploy
+        with:
+          package-name: kdo-shop-front
+          package-type: container
+          min-versions-to-keep: 5
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build_and_push_images
+    timeout-minutes: 15
+    steps:
+      - name: Add SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H ${{ secrets.SERVER_HOST }} >> ~/.ssh/known_hosts
+
+      - name: Pull Docker images
+        run: |
+          ssh -i ~/.ssh/id_rsa ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
+          "cd ${{ secrets.SERVER_PROJECT_DIR }} && \
+          docker compose pull api front"
+
+      # No `down`: the database keeps running during deploys.
+      # 1. whatever isn't running is started (the database on the first deploy),
+      #    nothing is recreated; --wait: until everything is healthy
+      # 2. api and front always recreated (new images, and re-read the .env).
+      #    --wait: fails the deploy if a container doesn't become healthy
+      #    (the API applies its migrations at startup, before answering /health)
+      # 3. everything else: recreated only if its config changed,
+      #    containers of services removed from compose.yaml are removed
+      - name: Restart Docker
+        run: |
+          ssh -i ~/.ssh/id_rsa ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
+          "cd ${{ secrets.SERVER_PROJECT_DIR }} && \
+          docker compose up -d --no-recreate --wait --wait-timeout 180 && \
+          docker compose up -d --force-recreate --no-deps --wait --wait-timeout 180 api front && \
+          docker compose up -d --remove-orphans"
+
+      - name: Clean old docker images
+        run: |
+          ssh -i ~/.ssh/id_rsa ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
+          "cd ${{ secrets.SERVER_PROJECT_DIR }} && \
+          docker image prune -f"
