@@ -2,7 +2,7 @@
 name = "media"
 version = "0.1.0"
 edition = "2024"
-description = "Photos : traitement (JPEG/PNG/WebP → WebP), stockage en part_N, filtres, service HTTP. Sans code métier."
+description = "Photos : traitement (JPEG/PNG/WebP → WebP), rangement sur 3 niveaux de 99 entrées, filtres, service HTTP. Sans code métier."
 
 [dependencies]
 axum = { version = "0.8.9", features = ["multipart"] }

@@ -45,8 +45,6 @@ pub struct Upload {
     pub source: Source,
     /// Nom du fichier d'origine : sert de base au nom enregistré
     pub original_name: String,
-    /// Dossier de rangement (ex. `["bien-etre", "cosmetique"]`), les `part_N` sont ajoutés en dessous
-    pub directory: Vec<String>,
     /// Format exact du fichier enregistré
     pub size: Size,
     /// Filtres à préparer tout de suite (les autres le seront à la demande)
@@ -56,7 +54,7 @@ pub struct Upload {
 /// Fichier enregistré
 #[derive(Debug)]
 pub struct Stored {
-    /// Chemin relatif : `bien-etre/cosmetique/part_1/creme-k3x9a2bq.webp`
+    /// Chemin relatif : `dir_1/dir_4/dir_17/creme-k3x9a2bq.webp`
     pub file: String,
     /// Taille en octets
     pub size: usize,
@@ -80,7 +78,7 @@ impl Media {
                 Source::Image(image) => pipeline::normalize(image),
             };
             let processed = pipeline::process(&image, upload.size, inner.max_bytes, upload.filters)?;
-            let file = inner.storage.store(&upload.directory, &upload.original_name, EXTENSION, &processed.webp)?;
+            let file = inner.storage.store(&upload.original_name, EXTENSION, &processed.webp)?;
             for (filter, webp) in &processed.filtered {
                 if let Err(error) = inner.storage.write_cached(filter, &file, webp) {
                     let _ = inner.storage.remove(&file, inner.filters.iter().map(|f| f.name));

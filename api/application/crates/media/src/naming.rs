@@ -4,7 +4,7 @@
 //! `IMG_2034.JPG` → `img-2034-k3x9a2bq.webp`
 //!
 //! 36^8 ≈ 2,8 × 10^12 suffixes possibles : une collision est très improbable,
-//! et de toute façon détectée (fichier créé en exclusif, voir `partition`).
+//! et de toute façon détectée (fichier créé en exclusif, voir `sharding`).
 
 use std::path::Path;
 

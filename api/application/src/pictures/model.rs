@@ -4,7 +4,7 @@ use uuid::Uuid;
 use super::presets;
 use media::Size;
 
-/// Photo vue par le site : le front en tire l'URL (`/media/pictures/{file}`
+/// Photo vue par le site : le front en tire l'URL (`/media/files/{file}`
 /// ou `/media/cache/{filtre}/{file}`) et l'attribut alt.
 #[derive(Serialize, Deserialize)]
 pub struct PictureRef {

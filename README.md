@@ -307,11 +307,11 @@ api/application/
 | GET     | `/categories/{slug}` | Une `Category` (ShowContent + `parent` + `children` directs avec leur `smallPicture` + `smallPicture` + `largePicture`), 404 si inconnue |
 | GET     | `/categories/{slug}/products` | `{ items: ProductCard[], nextCursor }`, paginé comme `/users`. Chaque card a sa `picture` (position 1, ou `null`). Liste vide si le slug est inconnu |
 | GET     | `/products/{slug}` | Un `Product` (ShowContent + `price` + `categories` directes + `pictures` triées par position), 404 s'il n'existe pas |
-| GET     | `/media/pictures/{file}` | Une photo, telle qu'enregistrée (`file` vient du JSON) |
+| GET     | `/media/files/{file}` | Un fichier (photo…), tel qu'enregistré (`file` vient du JSON) |
 | GET     | `/media/cache/{filtre}/{file}` | La photo passée par un filtre (ex. `product_card` : 250 × 250), générée à la première demande si besoin |
 
 Une photo est renvoyée sous la forme `{ file, alt }` : le front construit
-l'URL (`/media/pictures/{file}` ou `/media/cache/{filtre}/{file}`).
+l'URL (`/media/files/{file}` ou `/media/cache/{filtre}/{file}`).
 
 Routes d'administration : toutes exigent `Authorization: Bearer <token>` d'un
 utilisateur `ROLE_ADMIN` (401 sans token valide, 403 sans le rôle).
@@ -447,8 +447,8 @@ reste ainsi un simple parcours d'index, sans requête récursive.
   | `resize.rs` | Redimensionnement « cover » à un format exact (fast_image_resize) |
   | `encode.rs` | Image → WebP de N octets au plus (libwebp, recherche de la qualité) |
   | `naming.rs` | Nom unique : nom d'origine + suffixe aléatoire |
-  | `partition.rs` | Sous-dossiers `part_N` de 100 fichiers au plus, sous verrou de fichier |
-  | `storage.rs` | Chemins sur le disque, écriture (atomique pour les filtres), suppression |
+  | `sharding.rs` | Rangement sur 3 niveaux de 99 entrées (`dir_1/dir_1/dir_1/`…), compteur sous verrou de fichier |
+  | `storage.rs` | Chemins sur le disque, écriture (atomique pour les filtres), suppression. Range des octets : servira aussi aux futurs types de fichiers |
   | `filter.rs` | Filtres nommés (≈ `filter_sets` de Liip) |
   | `pipeline.rs` | Enchaînement décodage → redimensionnement → encodage (+ filtres) |
   | `service.rs` | `Media` : la façade (`store`, `remove`, `filtered`), pool CPU borné |
@@ -456,8 +456,7 @@ reste ainsi un simple parcours d'index, sans requête récursive.
   | `serve.rs` | `GET /media/*` : fichiers + filtres générés à la demande |
 
 - **`src/pictures/`** : le métier. Les formats et filtres du site
-  (`presets.rs`), le dossier d'une photo (chemin de sa catégorie), le SQL et
-  les routes de l'admin.
+  (`presets.rs`), le SQL et les routes de l'admin.
 
 ### Traitement (à l'upload)
 
@@ -500,35 +499,45 @@ du JSON : 33 % d'octets en moins et aucun décodage base64.
   caractères aléatoires (`IMG_2034.JPG` → `img-2034-k3x9a2bq.webp`). Le
   fichier est créé en exclusif (`O_EXCL`) : en cas de collision, on retire
   un autre suffixe. Un nom n'est jamais réutilisé.
-- **Dossier = chemin de la catégorie**, puis des sous-dossiers `part_N` de
-  **100 fichiers au plus** :
+- **Rangement sur 3 niveaux de dossiers, 99 entrées au plus par dossier**,
+  pour **tous** les fichiers (photos de produits, de catégories, et plus tard
+  d'autres types), sans aucun lien avec les données métier :
 
   ```
-  media/pictures/bien-etre/cosmetique/part_1/creme-hydratante-k3x9a2bq.webp
-  media/pictures/bien-etre/cosmetique/part_2/…   ← dès que part_1 contient 100 fichiers
+  media/files/dir_1/dir_1/dir_1/   ← 99 fichiers
+  media/files/dir_1/dir_1/dir_2/   ← puis les 99 suivants… jusqu'à dir_1/dir_1/dir_99
+  media/files/dir_1/dir_2/dir_1/   ← dir_1/dir_1 contient 99 dossiers : on passe à dir_1/dir_2
+  media/files/dir_1/dir_99/dir_99/
+  media/files/dir_2/dir_1/dir_1/   ← dossiers racines sans limite
   ```
 
-  - Photo d'un produit : le chemin de sa catégorie directe la plus profonde
-    (à égalité, la première par désignation). Sans catégorie :
-    `sans-categorie/`.
-  - Photo d'une catégorie : le chemin de la catégorie elle-même.
+  99³ = **970 299 fichiers par dossier racine** (96 millions pour 99
+  racines). Aucun gros dossier : `ls`, sauvegardes, `rsync`… restent
+  rapides. À l'affichage, la profondeur ne coûte rien : quelques recherches
+  de nom dans le cache de répertoires du noyau, en mémoire.
+- **Un compteur global**, `media/files/.sequence`, donne le rang `n` du
+  prochain fichier ; son dossier se **calcule** (`dir_{n/99³+1}/
+  dir_{(n/99²)%99+1}/dir_{(n/99)%99+1}`) : aucun dossier n'est jamais
+  listé. Si le compteur est perdu, il est reconstitué une fois à partir des
+  derniers dossiers existants.
 - **Sûr en parallèle, y compris entre processus** (API + import automatisé
-  lancés en même temps) : le choix du `part_N` et la création du fichier se
-  font sous un **verrou de fichier** (`flock`) posé sur `part.lock`, qui
-  contient aussi le numéro de la partie en cours. Coût : un verrou, la
-  lecture de quelques octets et le comptage d'un dossier de 100 entrées au
-  plus. Testé : 130 envois simultanés → `part_1` (100) + `part_2` (30).
+  lancés en même temps) : lecture et écriture du compteur et création du
+  fichier se font sous un **verrou de fichier** (`flock`) sur `.sequence`.
+  Le verrou ne dure que quelques appels système. Testé : 130 envois
+  simultanés sur les 261 fichiers des fixtures → `dir_1/dir_1/dir_3`
+  complété à 99, puis 94 dans `dir_1/dir_1/dir_4`, aucun dossier au-delà
+  de 99.
 - **Positions sans trou ni doublon**, même avec des ajouts et suppressions
   simultanés sur un même produit : chaque modification des photos d'un
   produit verrouille d'abord la ligne du produit (`UPDATE products`), puis
   relit les positions dans une **requête séparée** (en READ COMMITTED, elle
   voit alors ce que la transaction attendue vient de valider).
 - Le chemin est fixé à l'upload et enregistré dans `pictures.file` (comme
-  Vich) : renommer ou déplacer une catégorie ne déplace pas les fichiers
-  existants, les URLs restent valables.
+  Vich). Il ne dépend d'aucune donnée métier : un fichier n'est **jamais
+  déplacé**, son URL reste valable (et en cache navigateur) pour toujours.
 - Supprimer une photo (ou son produit, ou sa catégorie) supprime le fichier et
-  ses vignettes. Une place libérée dans la partie en cours est réutilisée ;
-  les trous des parties précédentes, non (sans incidence).
+  ses vignettes. Le compteur ne fait qu'avancer : une place libérée n'est
+  pas réutilisée (sans incidence vu la capacité).
 
 ### Filtres (≈ LiipImagine)
 
@@ -539,8 +548,11 @@ Un filtre = un nom + un format, déclarés dans `src/pictures/presets.rs` :
 | `product_card` | 250 × 250 | Photo d'un produit sur sa card (listes de produits), vignettes de l'admin |
 
 - URL : `/media/cache/{filtre}/{file}` → fichier
-  `media/cache/{filtre}/{file}`, à côté de l'original
-  `media/pictures/{file}`.
+  `media/cache/{filtre}/{file}` : une **arborescence à part**, calquée sur
+  celle des originaux (`media/files/{file}`), sans compteur (le chemin se
+  déduit de l'original). Les vignettes ne comptent donc pas dans les 99
+  entrées par dossier, et `media/cache/` peut être supprimé entièrement (il
+  se régénère) ou exclu des sauvegardes.
 - **Généré à l'upload** pour les photos de produits (depuis l'image déjà
   redimensionnée en mémoire, avant compression : meilleure qualité).
 - **Sinon, généré à la première demande**, puis servi en statique (comme
@@ -552,9 +564,10 @@ Un filtre = un nom + un format, déclarés dans `src/pictures/presets.rs` :
 ### Service des fichiers
 
 - `GET /media/*` : `ServeDir` (tower-http), lecture asynchrone, `ETag` /
-  `Last-Modified`, réponses `304`. Uniquement les `.webp` (ni les
-  `part.lock`, ni les fichiers temporaires) ; chemins vérifiés (pas de `..`,
-  de fichier caché, d'encodage `%`).
+  `Last-Modified`, réponses `304`. Uniquement les `.webp` (ni le compteur
+  `.sequence`, ni les fichiers temporaires ; à élargir à une liste
+  d'extensions avec les futurs types de fichiers) ; chemins vérifiés (pas
+  de `..`, de fichier caché, d'encodage `%`).
 - **`Cache-Control: public, max-age=31536000, immutable`** : un fichier n'est
   jamais modifié (une nouvelle photo = un nouveau nom), le navigateur ne
   redemande jamais une photo déjà chargée.
@@ -573,7 +586,7 @@ Un filtre = un nom + un format, déclarés dans `src/pictures/presets.rs` :
 ### Import automatisé
 
 Le pipeline ne dépend pas de HTTP : `Media::store` prend une `Upload`
-(octets ou image déjà décodée, nom d'origine, dossier, format, filtres à
+(octets ou image déjà décodée, nom d'origine, format, filtres à
 préparer) et renvoie le chemin et la taille du fichier. Il reste à insérer
 la ligne `pictures` (voir `src/pictures/repository.rs`). Les fixtures l'utilisent déjà pour générer
 leurs photos (`src/bin/fixtures.rs`) ; un futur import (CSV, flux
@@ -992,8 +1005,11 @@ Côté front :
 - **Photos sans bundle externe** : crate `crates/media` (générique, ≈ Vich + Liip),
   libwebp pour l'encodage, `fast_image_resize` pour le redimensionnement.
   Tout le traitement côté API (y compris pour les imports), WebP ≤ 100 Ko.
-- **Rangement par chemin de catégorie + `part_N` de 100 fichiers**, sous
-  verrou de fichier (sûr entre l'API et un import lancé en parallèle).
+- **Rangement des fichiers sur 3 niveaux de 99 entrées** (`dir_1/dir_1/dir_1/`…),
+  indépendant du métier (un fichier n'est jamais déplacé), compteur global
+  sous verrou de fichier (sûr entre l'API et un import lancé en parallèle).
+  Remplace un premier rangement par chemin de catégorie, abandonné : il
+  aurait fallu déplacer les fichiers à chaque changement de catégorie.
 - **Vignettes `product_card` générées à l'upload**, et à la demande si
   absentes. Photos servies avec un cache d'un an (`immutable`).
 - **Code de l'API dans une lib** (`src/lib.rs`) : les binaires (fixtures,

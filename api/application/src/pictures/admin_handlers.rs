@@ -2,7 +2,10 @@
 //!
 //! Le handler lit le formulaire, demande à `Media` de traiter et d'enregistrer
 //! les fichiers (en parallèle), puis enregistre le résultat en base. Si la
-//! base refuse, les fichiers déjà écrits sont supprimés.
+//! base refuse (produit ou catégorie introuvable…), les fichiers déjà écrits
+//! sont supprimés. L'existence n'est pas vérifiée avant le traitement : une
+//! requête de moins dans le cas normal, au prix d'un traitement inutile dans
+//! le cas (rare) d'un id inconnu.
 
 use axum::{
     Json,
@@ -48,12 +51,7 @@ pub async fn add_to_product(
         return Err(violation(PRODUCT_FILES_FIELD, "Aucun fichier envoyé."));
     }
 
-    let mut directory = repository::product_directory(&state.db, id).await?.ok_or(AppError::NotFound)?;
-    if directory.is_empty() {
-        directory.push(presets::NO_CATEGORY_DIR.into());
-    }
-
-    let stored = store_all(&state.media, &files, &directory, presets::PRODUCT, presets::PRODUCT_FILTERS, PRODUCT_FILES_FIELD).await?;
+    let stored = store_all(&state.media, &files, presets::PRODUCT, presets::PRODUCT_FILTERS, PRODUCT_FILES_FIELD).await?;
     let pictures: Vec<NewPicture> =
         files.iter().zip(&stored).map(|(upload, stored)| new_picture(upload, stored, &alt)).collect();
     let saved = repository::add_to_product(&state.db, id, &pictures).await;
@@ -99,8 +97,7 @@ pub async fn set_category_picture(
         return Err(violation(CATEGORY_FILE_FIELD, "Aucun fichier envoyé."));
     };
 
-    let directory = repository::category_directory(&state.db, id).await?.ok_or(AppError::NotFound)?;
-    let mut stored = store_all(&state.media, &[file], &directory, slot.size(), &[], CATEGORY_FILE_FIELD).await?;
+    let mut stored = store_all(&state.media, &[file], slot.size(), &[], CATEGORY_FILE_FIELD).await?;
     let stored = stored.remove(0);
 
     let saved = repository::set_category_picture(&state.db, id, slot, &new_picture(file, &stored, &alt)).await;
@@ -158,7 +155,6 @@ fn read_alt(form: &Form) -> AppResult<String> {
 async fn store_all(
     media: &Media,
     files: &[&UploadedFile],
-    directory: &[String],
     size: Size,
     filters: &'static [Filter],
     field: &'static str,
@@ -170,7 +166,6 @@ async fn store_all(
             let upload = Upload {
                 source: Source::Bytes(file.bytes.clone()),
                 original_name: file.name.clone(),
-                directory: directory.to_vec(),
                 size,
                 filters,
             };

@@ -5,8 +5,9 @@
 //! - Un résultat de filtre absent (`/media/cache/<filtre>/<file>`) est généré
 //!   depuis l'original, enregistré, puis renvoyé : les demandes suivantes
 //!   sont servies en statique (≈ LiipImagine).
-//! - Seuls les fichiers `.webp` sont servis (pas les `part.lock`, ni les
-//!   fichiers temporaires d'une écriture en cours).
+//! - Seuls les fichiers `.webp` sont servis (pas le compteur `.sequence`, ni
+//!   les fichiers temporaires d'une écriture en cours). À élargir à une liste
+//!   d'extensions le jour où d'autres types de fichiers seront enregistrés.
 //! - `Cache-Control: immutable` sur un an : un fichier n'est jamais modifié
 //!   (une nouvelle photo a toujours un nouveau nom).
 //!

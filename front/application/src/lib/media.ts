@@ -19,5 +19,5 @@ export type PictureFilter = keyof typeof PICTURE_FILTERS;
 
 /** URL d'une photo telle qu'enregistrée, ou passée par un filtre */
 export function pictureUrl(file: string, filter?: PictureFilter): string {
-  return filter ? `${MEDIA_URL}/cache/${filter}/${file}` : `${MEDIA_URL}/pictures/${file}`;
+  return filter ? `${MEDIA_URL}/cache/${filter}/${file}` : `${MEDIA_URL}/files/${file}`;
 }

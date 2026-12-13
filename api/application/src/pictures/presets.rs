@@ -26,9 +26,6 @@ pub const FILTERS: &[Filter] = &[PRODUCT_CARD];
 /// peut devenir la photo principale)
 pub const PRODUCT_FILTERS: &[Filter] = &[PRODUCT_CARD];
 
-/// Dossier des photos d'un produit sans catégorie
-pub const NO_CATEGORY_DIR: &str = "sans-categorie";
-
 pub fn media(root: impl Into<std::path::PathBuf>) -> Media {
     Media::new(root, MAX_BYTES, FILTERS)
 }

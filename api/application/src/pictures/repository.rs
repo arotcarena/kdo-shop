@@ -6,61 +6,6 @@ use uuid::Uuid;
 
 use super::model::{CategorySlot, NewPicture};
 
-/// Chaîne des slugs d'une catégorie et de ses ancêtres, de la racine à elle :
-/// `["bien-etre", "cosmetique"]`. Remontée de l'arbre en SQL récursif.
-macro_rules! ancestors_cte {
-    ($start:literal) => {
-        concat!(
-            "WITH RECURSIVE chain (start_id, start_designation, parent_id, slug, depth) AS (",
-            $start,
-            "
-               UNION ALL
-                 SELECT ch.start_id, ch.start_designation, parent.parent_id, parent.slug, ch.depth + 1
-                 FROM chain ch
-                 JOIN categories parent ON parent.id = ch.parent_id
-             ) "
-        )
-    };
-}
-
-/// Dossier des photos d'un produit : le chemin de sa catégorie directe la plus
-/// profonde (à égalité, la première par désignation). Liste vide s'il n'a pas
-/// de catégorie ; None si le produit n'existe pas. Une seule requête.
-pub async fn product_directory(db: &PgPool, product_id: Uuid) -> sqlx::Result<Option<Vec<String>>> {
-    let (found, slugs): (bool, Vec<String>) = sqlx::query_as(concat!(
-        ancestors_cte!(
-            "SELECT c.id, c.designation, c.parent_id, c.slug, 0
-             FROM product_categories pc
-             JOIN categories c ON c.id = pc.category_id
-             WHERE pc.product_id = $1 AND NOT pc.inherited"
-        ),
-        ", main AS (
-             SELECT start_id FROM chain
-             GROUP BY start_id, start_designation
-             ORDER BY max(depth) DESC, start_designation
-             LIMIT 1
-         )
-         SELECT EXISTS (SELECT 1 FROM products WHERE id = $1),
-                ARRAY(SELECT slug FROM chain WHERE start_id = (SELECT start_id FROM main) ORDER BY depth DESC)"
-    ))
-    .bind(product_id)
-    .fetch_one(db)
-    .await?;
-    Ok(found.then_some(slugs))
-}
-
-/// Dossier des photos d'une catégorie : son propre chemin. None si elle n'existe pas.
-pub async fn category_directory(db: &PgPool, category_id: Uuid) -> sqlx::Result<Option<Vec<String>>> {
-    let slugs: Vec<String> = sqlx::query_scalar(concat!(
-        ancestors_cte!("SELECT id, designation, parent_id, slug, 0 FROM categories WHERE id = $1"),
-        "SELECT slug FROM chain ORDER BY depth DESC"
-    ))
-    .bind(category_id)
-    .fetch_all(db)
-    .await?;
-    Ok((!slugs.is_empty()).then_some(slugs))
-}
-
 /// Verrouille la ligne d'un produit jusqu'à la fin de la transaction (et met
 /// à jour son `updated_at`). false si le produit n'existe pas.
 ///

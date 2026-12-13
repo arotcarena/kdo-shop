@@ -12,7 +12,7 @@
 //! - `resize`    : redimensionnement « cover » à un format exact
 //! - `encode`    : image → WebP sous une taille maximale en octets
 //! - `naming`    : nom de fichier unique (nom d'origine + suffixe aléatoire)
-//! - `partition` : sous-dossiers `part_N` de 100 fichiers au plus (verrou de fichier)
+//! - `sharding`  : rangement sur 3 niveaux de 99 entrées (`dir_1/dir_1/dir_1/`…)
 //! - `storage`   : chemins sur le disque, écriture, suppression
 //! - `filter`    : filtres nommés (≈ filter_sets de Liip)
 //! - `pipeline`  : enchaînement décodage → redimensionnement → encodage
@@ -26,11 +26,11 @@ mod error;
 mod filter;
 pub mod multipart;
 mod naming;
-mod partition;
 mod pipeline;
 mod resize;
 pub mod serve;
 mod service;
+mod sharding;
 mod storage;
 
 pub use error::MediaError;

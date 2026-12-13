@@ -1,12 +1,19 @@
 //! Emplacement des fichiers sur le disque :
 //!
 //! ```text
-//! <root>/pictures/<dossier…>/part_<n>/<nom>.webp       ← les originaux
-//! <root>/cache/<filtre>/<dossier…>/part_<n>/<nom>.webp  ← les filtres
+//! <root>/files/dir_1/dir_4/dir_17/<nom>.webp                 ← tous les fichiers enregistrés
+//! <root>/cache/<filtre>/dir_1/dir_4/dir_17/<nom>.webp        ← les résultats des filtres
 //! ```
 //!
-//! Le chemin relatif `<dossier…>/part_<n>/<nom>.webp` (« file ») est ce que
+//! Le chemin relatif `dir_1/dir_4/dir_17/<nom>.webp` (« file ») est ce que
 //! le métier enregistre en base et ce que le front met dans les URLs.
+//!
+//! Les filtres ont leur propre arborescence, calquée sur celle des
+//! originaux : ils ne comptent pas dans les 99 entrées par dossier, et le
+//! cache entier peut être supprimé (il se régénère) sans toucher aux originaux.
+//!
+//! Le stockage ne sait rien des images : il range des octets. Un futur type
+//! de fichier (PDF…) passera par ici tel quel.
 
 use std::{
     fs,
@@ -14,9 +21,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{naming::unique_name, partition};
+use super::{naming::unique_name, sharding};
 
-const ORIGINALS_DIR: &str = "pictures";
+const ORIGINALS_DIR: &str = "files";
 const CACHE_DIR: &str = "cache";
 
 pub struct Storage {
@@ -40,21 +47,16 @@ impl Storage {
         self.root.join(CACHE_DIR).join(filter).join(file)
     }
 
-    /// Enregistre un nouveau fichier dans `pictures/<directory…>/part_<n>/`
-    /// sous un nom unique. Renvoie son chemin relatif (« file »).
-    pub fn store(&self, directory: &[String], original_name: &str, extension: &str, bytes: &[u8]) -> io::Result<String> {
-        if let Some(bad) = directory.iter().find(|segment| !is_safe_segment(segment)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("nom de dossier invalide : {bad:?}")));
-        }
-        let directory = directory.join("/");
-        let dir = self.root.join(ORIGINALS_DIR).join(&directory);
-
-        let mut reserved = partition::reserve(&dir, || unique_name(original_name, extension))?;
+    /// Enregistre un nouveau fichier sous un nom unique, à la prochaine place
+    /// libre de `files/` (voir `sharding`). Renvoie son chemin relatif (« file »).
+    pub fn store(&self, original_name: &str, extension: &str, bytes: &[u8]) -> io::Result<String> {
+        let mut reserved =
+            sharding::reserve(&self.root.join(ORIGINALS_DIR), || unique_name(original_name, extension))?;
         if let Err(error) = reserved.file.write_all(bytes) {
             let _ = fs::remove_file(&reserved.path);
             return Err(error);
         }
-        Ok(if directory.is_empty() { reserved.relative } else { format!("{directory}/{}", reserved.relative) })
+        Ok(reserved.relative)
     }
 
     /// Écrit le résultat d'un filtre. Atomique (fichier temporaire puis
@@ -88,7 +90,7 @@ impl Storage {
     }
 }
 
-/// Nom de dossier sûr : minuscules, chiffres, `-`, `_` (pas de `..`, de `/`…)
+/// Nom de dossier ou de fichier sûr : minuscules, chiffres, `-`, `_` (pas de `..`, de `/`…)
 fn is_safe_segment(segment: &str) -> bool {
     !segment.is_empty()
         && segment.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -120,14 +122,14 @@ mod tests {
 
     #[test]
     fn relative_path_validation() {
-        assert!(is_safe_relative_path("bien-etre/cosmetique/part_1/creme-k3x9a2bq.webp"));
-        assert!(is_safe_relative_path("part_1/a.webp"));
+        assert!(is_safe_relative_path("dir_1/dir_4/dir_17/creme-k3x9a2bq.webp"));
         assert!(!is_safe_relative_path("../etc/passwd"));
         assert!(!is_safe_relative_path("a/../../b.webp"));
         assert!(!is_safe_relative_path("/abs/a.webp"));
         assert!(!is_safe_relative_path("a/.hidden.webp"));
         assert!(!is_safe_relative_path("a/b%2e.webp"));
-        assert!(!is_safe_relative_path("a/part.lock.webp"));
+        assert!(!is_safe_relative_path("a/b.lock.webp"));
+        assert!(!is_safe_relative_path("dir_1/.sequence"));
         assert!(!is_safe_relative_path("a/b"));
         assert!(!is_safe_relative_path(""));
     }

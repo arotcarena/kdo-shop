@@ -187,7 +187,6 @@ struct PictureJob {
     position: i32,
     name: String,
     alt: String,
-    directory: Vec<String>,
     size: Size,
     filters: &'static [media::Filter],
     seed: usize,
@@ -201,10 +200,10 @@ async fn create_pictures(media: &Media, tx: &mut sqlx::PgConnection, jobs: Vec<P
         .map(|job| {
             let media = media.clone();
             let (seed, size, filters) = (job.seed, job.size, job.filters);
-            let (original_name, directory) = (format!("{}.jpg", job.name), job.directory.clone());
+            let original_name = format!("{}.jpg", job.name);
             tokio::spawn(async move {
                 let image = tokio::task::spawn_blocking(move || generated_picture(seed, size)).await.unwrap();
-                media.store(Upload { source: Source::Image(image), original_name, directory, size, filters }).await
+                media.store(Upload { source: Source::Image(image), original_name, size, filters }).await
             })
         })
         .collect();
@@ -256,7 +255,7 @@ async fn main() {
 
     // Les fichiers des photos supprimées
     let media = presets::media(std::env::var("MEDIA_DIR").unwrap_or_else(|_| "media".into()));
-    for dir in ["pictures", "cache"] {
+    for dir in ["files", "cache"] {
         match std::fs::remove_dir_all(media.root().join(dir)) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("Purge des photos impossible : {error}"),
             _ => {}
@@ -286,11 +285,6 @@ async fn main() {
 
     let leaves: Vec<&FlatCategory> = categories.iter().filter(|c| c.node.product.is_some()).collect();
 
-    // Dossier des photos d'une catégorie : les slugs de la racine jusqu'à elle
-    let slug_of: HashMap<Uuid, &str> = categories.iter().map(|c| (c.id, c.node.slug)).collect();
-    let directory_of = |category: &FlatCategory| -> Vec<String> {
-        category.ancestors.iter().rev().map(|id| slug_of[id].to_owned()).chain([category.node.slug.to_owned()]).collect()
-    };
     let mut picture_jobs = Vec::new();
     // Petite et grande photo de chaque catégorie
     for (index, category) in categories.iter().enumerate() {
@@ -301,7 +295,6 @@ async fn main() {
                 position: 1,
                 name: format!("{}-{slot}", category.node.slug),
                 alt: category.node.designation.to_owned(),
-                directory: directory_of(category),
                 size,
                 filters: &[],
                 seed: index * 7 + if slot == "small" { 0 } else { 3 },
@@ -361,7 +354,6 @@ async fn main() {
                         position,
                         name: format!("{slug}-{position}"),
                         alt: designation.clone(),
-                        directory: directory_of(leaf),
                         size: presets::PRODUCT,
                         filters: presets::PRODUCT_FILTERS,
                         seed: i * 3 + position as usize,
