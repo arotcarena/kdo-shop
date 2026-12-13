@@ -150,3 +150,107 @@ impl Media {
         tokio::task::spawn_blocking(move || job(&inner)).await.map_err(|error| MediaError::Io(std::io::Error::other(error)))?
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use image::{ImageFormat, RgbImage};
+
+    use super::*;
+
+    const CARD: Filter = Filter::new("card", 50, 50);
+    const FILTERS: &[Filter] = &[CARD];
+
+    fn media() -> Media {
+        Media::new(std::env::temp_dir().join(format!("media-service-{}", fastrand::u64(..))), 100_000, FILTERS)
+    }
+
+    fn png(width: u32, height: u32) -> Bytes {
+        let mut bytes = Vec::new();
+        DynamicImage::ImageRgb8(RgbImage::from_pixel(width, height, image::Rgb([200, 30, 30])))
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        Bytes::from(bytes)
+    }
+
+    fn upload(source: Source, filters: &'static [Filter]) -> Upload {
+        Upload { source, original_name: "Photo.png".into(), size: Size::new(120, 80), filters }
+    }
+
+    fn dimensions(path: &Path) -> (u32, u32) {
+        let image = image::open(path).unwrap();
+        (image.width(), image.height())
+    }
+
+    #[tokio::test]
+    async fn store_writes_the_resized_webp_and_the_requested_filters() {
+        let media = media();
+        let stored = media.store(upload(Source::Bytes(png(300, 300)), FILTERS)).await.unwrap();
+        assert!(stored.file.ends_with(".webp"));
+        let original = media.root().join("files").join(&stored.file);
+        assert_eq!(std::fs::metadata(&original).unwrap().len() as usize, stored.size);
+        assert_eq!(dimensions(&original), (120, 80));
+        assert_eq!(dimensions(&media.root().join("cache/card").join(&stored.file)), (50, 50));
+        std::fs::remove_dir_all(media.root()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn store_accepts_an_image_already_in_memory() {
+        let media = media();
+        let image = DynamicImage::ImageLuma8(image::GrayImage::new(200, 200));
+        let stored = media.store(upload(Source::Image(image), &[])).await.unwrap();
+        assert!(media.root().join("files").join(&stored.file).is_file());
+        std::fs::remove_dir_all(media.root()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn refused_upload_leaves_no_file() {
+        let media = media();
+        let error = media.store(upload(Source::Bytes(Bytes::from_static(b"pas une image")), FILTERS)).await.unwrap_err();
+        assert!(matches!(error, MediaError::UnsupportedFormat));
+        assert!(!media.root().join("files").exists());
+    }
+
+    #[tokio::test]
+    async fn filtered_is_generated_on_demand_then_cached() {
+        let media = media();
+        let stored = media.store(upload(Source::Bytes(png(300, 300)), &[])).await.unwrap();
+        let cached = media.root().join("cache/card").join(&stored.file);
+        assert!(!cached.exists());
+
+        let webp = media.filtered("card", &stored.file).await.unwrap().unwrap();
+        assert_eq!(std::fs::read(&cached).unwrap(), webp);
+        assert_eq!(dimensions(&cached), (50, 50));
+        std::fs::remove_dir_all(media.root()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn filtered_is_none_for_anything_unknown_or_unsafe() {
+        let media = media();
+        let stored = media.store(upload(Source::Bytes(png(100, 100)), &[])).await.unwrap();
+        assert!(media.filtered("inconnu", &stored.file).await.unwrap().is_none());
+        assert!(media.filtered("card", "dir_1/dir_1/dir_1/absent-12345678.webp").await.unwrap().is_none());
+        assert!(media.filtered("card", "../../etc/passwd.webp").await.unwrap().is_none());
+        assert!(media.filtered("card", "dir_1/dir_1/dir_1/a.png").await.unwrap().is_none());
+        // Un fichier qui n'est pas une image valide : comme s'il n'existait pas
+        std::fs::write(media.root().join("files/dir_1/dir_1/dir_1/abime-12345678.webp"), b"abime").unwrap();
+        assert!(media.filtered("card", "dir_1/dir_1/dir_1/abime-12345678.webp").await.unwrap().is_none());
+        std::fs::remove_dir_all(media.root()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_originals_and_all_their_filters() {
+        let media = media();
+        let a = media.store(upload(Source::Bytes(png(100, 100)), FILTERS)).await.unwrap().file;
+        let b = media.store(upload(Source::Bytes(png(100, 100)), FILTERS)).await.unwrap().file;
+        // Un chemin invalide est loggé, sans empêcher les autres suppressions
+        media.remove(vec![a.clone(), "../x.webp".into(), b.clone()]).await;
+        for file in [&a, &b] {
+            assert!(!media.root().join("files").join(file).exists());
+            assert!(!media.root().join("cache/card").join(file).exists());
+        }
+        media.remove(vec![]).await;
+        std::fs::remove_dir_all(media.root()).unwrap();
+    }
+}

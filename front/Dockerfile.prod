@@ -1,0 +1,47 @@
+# Image de PRODUCTION du front (construite par .github/workflows/autodeploy.yml).
+# L'image de dev (Dockerfile) n'est pas touchée.
+#
+# `next build` PRÉREND le site en appelant l'API (menu, pages catégorie) :
+# API_URL doit pointer vers une API joignable pendant le build. Au runtime,
+# le serveur utilise l'API_URL du .env du serveur (réseau Docker interne).
+# NEXT_PUBLIC_API_URL est inscrite dans le JS envoyé au navigateur.
+#
+# Deux étapes : build, puis une image avec le seul résultat et les
+# dépendances de production (sans les outils de build ni de test).
+
+FROM node:24-slim AS build
+
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    NEXT_TELEMETRY_DISABLED=1
+RUN corepack enable pnpm
+
+USER node
+WORKDIR /home/node/app
+
+# Dépendances d'abord : couche réutilisée tant que le lockfile ne change pas
+COPY --chown=node:node application/package.json application/pnpm-lock.yaml application/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY --chown=node:node application/ .
+
+ARG API_URL
+ARG NEXT_PUBLIC_API_URL
+RUN test -n "$API_URL" && test -n "$NEXT_PUBLIC_API_URL" \
+    && pnpm build \
+    && pnpm prune --prod --ignore-scripts \
+    && rm -rf .next/cache
+
+FROM node:24-slim
+
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1
+USER node
+WORKDIR /home/node/app
+COPY --from=build --chown=node:node /home/node/app ./
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=5s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+
+CMD ["node_modules/.bin/next", "start", "-H", "0.0.0.0", "-p", "3000"]

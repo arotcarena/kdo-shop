@@ -133,4 +133,54 @@ mod tests {
         assert!(!is_safe_relative_path("a/b"));
         assert!(!is_safe_relative_path(""));
     }
+
+    fn storage() -> Storage {
+        Storage::new(std::env::temp_dir().join(format!("media-storage-{}", fastrand::u64(..))))
+    }
+
+    #[test]
+    fn stored_file_gets_a_unique_sharded_name() {
+        let storage = storage();
+        let first = storage.store("Crème.JPG", "webp", b"un").unwrap();
+        let second = storage.store("Crème.JPG", "webp", b"deux").unwrap();
+        assert!(first.starts_with("dir_1/dir_1/dir_1/creme-") && first.ends_with(".webp"), "{first}");
+        assert_ne!(first, second);
+        assert!(is_safe_relative_path(&first));
+        assert_eq!(fs::read(storage.original_path(&first)).unwrap(), b"un");
+        assert_eq!(fs::read(storage.original_path(&second)).unwrap(), b"deux");
+        fs::remove_dir_all(storage.root()).unwrap();
+    }
+
+    #[test]
+    fn cached_files_mirror_the_originals_tree() {
+        let storage = storage();
+        storage.write_cached("product_card", "dir_1/dir_1/dir_1/a-12345678.webp", b"vignette").unwrap();
+        let path = storage.root().join("cache/product_card/dir_1/dir_1/dir_1/a-12345678.webp");
+        assert_eq!(fs::read(&path).unwrap(), b"vignette");
+        // Réécriture (atomique) : aucun fichier temporaire ne reste
+        storage.write_cached("product_card", "dir_1/dir_1/dir_1/a-12345678.webp", b"v2").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"v2");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        fs::remove_dir_all(storage.root()).unwrap();
+    }
+
+    #[test]
+    fn remove_deletes_the_original_and_its_filters() {
+        let storage = storage();
+        let file = storage.store("a.png", "webp", b"original").unwrap();
+        storage.write_cached("product_card", &file, b"vignette").unwrap();
+        storage.remove(&file, ["product_card", "jamais_genere"]).unwrap();
+        assert!(!storage.original_path(&file).exists());
+        assert!(!storage.cached_path("product_card", &file).exists());
+        // Déjà supprimé : pas une erreur
+        storage.remove(&file, ["product_card"]).unwrap();
+        fs::remove_dir_all(storage.root()).unwrap();
+    }
+
+    #[test]
+    fn remove_refuses_paths_outside_the_root() {
+        let storage = storage();
+        let error = storage.remove("../../etc/passwd", []).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
 }

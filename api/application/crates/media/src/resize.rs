@@ -38,3 +38,24 @@ pub fn cover(image: &DynamicImage, size: Size) -> Result<Cow<'_, DynamicImage>, 
         .map_err(|error| MediaError::Encode(format!("redimensionnement : {error}")))?;
     Ok(Cow::Owned(resized))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_size_is_not_copied() {
+        let image = DynamicImage::new_rgb8(250, 250);
+        assert!(matches!(cover(&image, Size::new(250, 250)).unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn fills_the_exact_format_whatever_the_ratio() {
+        for (width, height) in [(4000, 3000), (300, 900), (100, 100)] {
+            let image = DynamicImage::new_rgba8(width, height);
+            let resized = cover(&image, Size::new(1200, 675)).unwrap();
+            assert_eq!((resized.width(), resized.height()), (1200, 675), "{width}×{height}");
+            assert_eq!(resized.color(), image.color());
+        }
+    }
+}

@@ -10,6 +10,9 @@ pub const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
 /// Requête d'upload des photos d'un produit (plusieurs fichiers)
 pub const MAX_REQUEST_BYTES: usize = 100 * 1024 * 1024;
 
+// Limites cohérentes entre elles, vérifié à la compilation
+const _: () = assert!(MAX_UPLOAD_BYTES <= MAX_REQUEST_BYTES && MAX_BYTES < MAX_UPLOAD_BYTES);
+
 /// Photo d'un produit : carré de 1200 px
 pub const PRODUCT: Size = Size::new(1200, 1200);
 /// Grande photo d'une catégorie (haut de la page catégorie) : 16:9
@@ -28,4 +31,24 @@ pub const PRODUCT_FILTERS: &[Filter] = &[PRODUCT_CARD];
 
 pub fn media(root: impl Into<std::path::PathBuf>) -> Media {
     Media::new(root, MAX_BYTES, FILTERS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_filter_prepared_at_upload_is_a_known_filter() {
+        for filter in PRODUCT_FILTERS {
+            assert!(FILTERS.iter().any(|f| f.name == filter.name), "{}", filter.name);
+        }
+    }
+
+    #[test]
+    fn filter_names_are_unique_and_url_safe() {
+        for (i, filter) in FILTERS.iter().enumerate() {
+            assert!(filter.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{}", filter.name);
+            assert!(FILTERS[i + 1..].iter().all(|other| other.name != filter.name));
+        }
+    }
 }

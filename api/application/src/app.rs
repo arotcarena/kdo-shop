@@ -1,6 +1,6 @@
 //! Démarrage du serveur : logs, pool, migrations, CORS, routeur.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use axum::{
     Router,
@@ -11,7 +11,7 @@ use axum::{
     },
     routing::get,
 };
-use sqlx::postgres::PgPoolOptions;
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower_http::cors::CorsLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -40,13 +40,29 @@ pub async fn run() {
         .await
         .expect("Échec des migrations");
 
+    let jwt_secret = std::env::var("JWT_SECRET").expect("JWT_SECRET manquante");
+    let app = router(db, &jwt_secret, config::MEDIA_DIR);
+
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .expect("Impossible d'écouter sur le port");
+
+    tracing::info!("API en écoute sur le port {port}");
+    axum::serve(listener, app).await.expect("Erreur du serveur");
+}
+
+/// L'API complète (routes, CORS, fichiers) à partir de ses dépendances.
+/// Utilisée par `run`, et par les tests d'intégration qui l'appellent en
+/// mémoire, sans serveur HTTP (base de test, dossier de fichiers temporaire).
+pub fn router(db: PgPool, jwt_secret: &str, media_dir: impl Into<PathBuf>) -> Router {
     // Clés de signature des tokens, une seule fois au démarrage
-    let jwt = Arc::new(JwtKeys::from_secret(&std::env::var("JWT_SECRET").expect("JWT_SECRET manquante")));
+    let jwt = Arc::new(JwtKeys::from_secret(jwt_secret));
 
-    // Photos : traitement, stockage et filtres (voir src/media et src/pictures)
-    let media = pictures::presets::media(config::MEDIA_DIR);
+    // Photos : traitement, stockage et filtres (voir crates/media et src/pictures)
+    let media = pictures::presets::media(media_dir);
 
-    let app = Router::new()
+    Router::new()
         .route("/health", get(health))
         .merge(auth::router())
         .merge(users::router())
@@ -56,15 +72,7 @@ pub async fn run() {
         .layer(cors_layer())
         // Photos et vignettes : pas de CORS (balises <img>), cache navigateur d'un an
         .nest_service("/media", media::serve::service(media.clone()))
-        .with_state(AppState { db, jwt, media });
-
-    let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
-        .await
-        .expect("Impossible d'écouter sur le port");
-
-    tracing::info!("API en écoute sur le port {port}");
-    axum::serve(listener, app).await.expect("Erreur du serveur");
+        .with_state(AppState { db, jwt, media })
 }
 
 /// Vérifie que l'API répond ET que la base est joignable

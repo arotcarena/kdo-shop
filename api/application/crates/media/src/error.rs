@@ -39,3 +39,25 @@ impl MediaError {
         matches!(self, MediaError::UnsupportedFormat | MediaError::InvalidImage(_) | MediaError::TooLarge)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_file_problems_are_client_errors() {
+        assert!(MediaError::UnsupportedFormat.is_client_error());
+        assert!(MediaError::TooLarge.is_client_error());
+        let invalid = image::ImageError::IoError(std::io::Error::other("tronqué"));
+        assert!(MediaError::InvalidImage(invalid).is_client_error());
+        assert!(!MediaError::Encode("x".into()).is_client_error());
+        assert!(!MediaError::Io(std::io::Error::other("disque plein")).is_client_error());
+    }
+
+    #[test]
+    fn io_errors_convert_and_messages_are_readable() {
+        let error = MediaError::from(std::io::Error::other("disque plein"));
+        assert_eq!(error.to_string(), "erreur d'écriture : disque plein");
+        assert_eq!(MediaError::UnsupportedFormat.to_string(), "format non accepté (JPEG, PNG ou WebP uniquement)");
+    }
+}

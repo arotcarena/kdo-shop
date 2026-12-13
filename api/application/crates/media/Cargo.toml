@@ -18,3 +18,5 @@ webp = { version = "0.3.1", default-features = false }
 [dev-dependencies]
 # Tests : formats refusés à l'upload (GIF)
 image = { version = "0.25.10", default-features = false, features = ["gif"] }
+# Tests asynchrones (#[tokio::test])
+tokio = { version = "1.54.1", features = ["macros"] }

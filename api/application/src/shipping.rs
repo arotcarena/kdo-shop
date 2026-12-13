@@ -64,3 +64,45 @@ impl ShippingMethodKind {
             .map(|rate| rate.price)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn price_comes_from_the_weight_bracket_upper_bound_included() {
+        let home = ShippingMethodKind::Home;
+        assert_eq!(home.price_for(0), Some(490));
+        assert_eq!(home.price_for(1_000), Some(490));
+        assert_eq!(home.price_for(1_001), Some(690));
+        assert_eq!(home.price_for(2_000), Some(690));
+        assert_eq!(home.price_for(4_999), Some(1_090));
+        assert_eq!(home.price_for(10_000), Some(1_490));
+    }
+
+    #[test]
+    fn unavailable_beyond_the_last_bracket() {
+        assert_eq!(ShippingMethodKind::Home.price_for(10_001), None);
+    }
+
+    #[test]
+    fn brackets_are_sorted_and_prices_increase() {
+        for rates in ShippingMethodKind::ALL.iter().map(|kind| kind.rates()) {
+            assert!(!rates.is_empty());
+            for pair in rates.windows(2) {
+                assert!(pair[0].max_grams < pair[1].max_grams);
+                assert!(pair[0].price <= pair[1].price);
+            }
+        }
+    }
+
+    #[test]
+    fn found_back_from_its_name() {
+        for kind in ShippingMethodKind::ALL {
+            assert_eq!(ShippingMethodKind::from_name(kind.name()).map(|k| k.name()), Some(kind.name()));
+        }
+        assert_eq!(ShippingMethodKind::Home.name(), "home");
+        assert!(ShippingMethodKind::from_name("relay").is_none());
+        assert!(ShippingMethodKind::from_name("").is_none());
+    }
+}

@@ -65,3 +65,42 @@ pub fn encode_webp(image: &DynamicImage, max_bytes: usize) -> Result<Vec<u8>, Me
         Err(MediaError::Encode(format!("plus de {max_bytes} octets même en qualité minimale")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use image::RgbImage;
+
+    use super::*;
+
+    fn noise(size: u32) -> DynamicImage {
+        let mut rng = fastrand::Rng::with_seed(7);
+        DynamicImage::ImageRgb8(RgbImage::from_fn(size, size, |_, _| image::Rgb([rng.u8(..), rng.u8(..), rng.u8(..)])))
+    }
+
+    #[test]
+    fn simple_image_is_encoded_in_one_pass() {
+        let webp = encode_webp(&DynamicImage::new_rgb8(500, 500), 100_000).unwrap();
+        assert_eq!(&webp[..4], b"RIFF");
+        assert_eq!(&webp[8..12], b"WEBP");
+    }
+
+    #[test]
+    fn quality_is_lowered_to_fit_under_the_limit() {
+        let image = noise(600);
+        let unconstrained = encode_webp(&image, usize::MAX).unwrap();
+        let limit = unconstrained.len() / 2;
+        let constrained = encode_webp(&image, limit).unwrap();
+        assert!(constrained.len() <= limit, "{} > {limit}", constrained.len());
+    }
+
+    #[test]
+    fn impossible_limit_is_an_error() {
+        assert!(matches!(encode_webp(&noise(300), 100), Err(MediaError::Encode(_))));
+    }
+
+    #[test]
+    fn only_8_bit_rgb_or_rgba_is_accepted() {
+        let gray = DynamicImage::new_luma8(10, 10);
+        assert!(matches!(encode_webp(&gray, 100_000), Err(MediaError::Encode(_))));
+    }
+}

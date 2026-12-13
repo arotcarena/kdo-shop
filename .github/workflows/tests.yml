@@ -1,0 +1,75 @@
+# Qualité du code et tests : doit passer avant tout merge sur main
+# (« Require status checks to pass » sur main : jobs `quality` et `tests`).
+#
+# Tout passe par le Makefile, dans les conteneurs de compose.test.yaml :
+# exactement les mêmes commandes qu'en local. Pas de cache entre deux
+# exécutions (choix assumé, voir la section CI du README) : chaque pipeline
+# reconstruit les images et recompile l'API.
+#
+# Tests de charge (make test-perf) volontairement absents : sur un runner
+# partagé, les durées varient trop pour des seuils fiables.
+name: Quality & tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Un nouveau push sur la même branche annule la vérification en cours
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install front dependencies
+        run: make test-deps-front
+
+      # Un avertissement fait échouer (-D warnings)
+      - name: Clippy (API)
+        run: make lint-api
+
+      # Joué même si Clippy échoue : les deux résultats sont visibles d'un coup
+      - name: ESLint (front)
+        if: success() || failure()
+        run: make lint-front
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install test dependencies
+        run: make test-deps
+
+      # Unitaires, intégration (base PostgreSQL de test), composants, puis E2E
+      - name: Run tests
+        run: make test
+
+      # Rapport HTML de Playwright (traces des tests en échec)
+      - name: Upload E2E report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            e2e/report
+            e2e/results
+          retention-days: 7
+
+      - name: Stop test environment
+        if: always()
+        run: make test-env-down

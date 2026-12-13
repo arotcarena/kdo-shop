@@ -9,7 +9,15 @@ const eslintConfig = defineConfig([
   // (shadcn, Base UI, lucide…) : elles finiraient dans le JS du site public.
   {
     files: ["src/**/*.{ts,tsx}"],
-    ignores: ["src/components/admin/**", "src/lib/admin/**", "src/app/kfp-admin/**", "src/app/login/**", "src/proxy.ts"],
+    // src/test : outils des tests, jamais envoyés au navigateur
+    ignores: [
+      "src/components/admin/**",
+      "src/lib/admin/**",
+      "src/app/kfp-admin/**",
+      "src/app/login/**",
+      "src/proxy.ts",
+      "src/test/**",
+    ],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -41,6 +49,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Rapports de couverture générés (make coverage-front)
+    "coverage/**",
   ]),
 ]);
 

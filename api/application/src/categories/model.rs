@@ -104,3 +104,28 @@ pub struct CategoryPatch {
     #[serde(default, deserialize_with = "nullable")]
     pub parent_id: Option<Option<Uuid>>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_distinguishes_moving_to_the_root_from_not_moving() {
+        let parse = |json: &str| serde_json::from_str::<CategoryPatch>(json).unwrap().parent_id;
+        let id = Uuid::now_v7();
+        assert_eq!(parse("{}"), None);
+        assert_eq!(parse(r#"{"parentId": null}"#), Some(None));
+        assert_eq!(parse(&format!(r#"{{"parentId": "{id}"}}"#)), Some(Some(id)));
+    }
+
+    #[test]
+    fn patch_refuses_unknown_fields() {
+        assert!(serde_json::from_str::<CategoryPatch>(r#"{"parent": null}"#).is_err());
+    }
+
+    #[test]
+    fn new_category_parent_is_optional() {
+        let new: NewCategory = serde_json::from_str(r#"{"designation": "Maison"}"#).unwrap();
+        assert_eq!((new.designation.as_str(), new.parent_id), ("Maison", None));
+    }
+}

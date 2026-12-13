@@ -1,0 +1,35 @@
+# Image de PRODUCTION de l'API (construite par .github/workflows/autodeploy.yml).
+# L'image de dev (Dockerfile) n'est pas touchée.
+#
+# Deux étapes : compilation en release (LTO, voir Cargo.toml), puis une image
+# Debian minimale qui ne contient que le binaire. Ni toolchain, ni sources.
+# Même version de Debian dans les deux étapes (même glibc).
+
+FROM rust:1-slim-trixie AS build
+WORKDIR /build
+COPY application/ .
+# Le serveur uniquement : pas les fixtures (elles vident le catalogue)
+RUN cargo build --release --locked --bin api
+
+FROM debian:trixie-slim
+
+# Utilisateur non-root. Son UID doit pouvoir écrire dans le dossier des
+# fichiers uploadés monté depuis l'hôte (./media → /app/media)
+ARG APP_UID=1000
+RUN useradd --uid ${APP_UID} --create-home app \
+    && mkdir -p /app/media \
+    && chown -R app:app /app
+
+COPY --from=build /build/target/release/api /usr/local/bin/api
+
+USER app
+# config::MEDIA_DIR = /app/media
+WORKDIR /app
+EXPOSE 8080
+
+# L'API répond ET la base est joignable (migrations appliquées au démarrage).
+# Pas de curl dans l'image : requête HTTP en bash.
+HEALTHCHECK --interval=5s --timeout=3s --start-period=60s --retries=3 \
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+
+CMD ["api"]

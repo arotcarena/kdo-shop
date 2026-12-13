@@ -1,0 +1,6 @@
+# Contexte de build de l'image de prod (Dockerfile.prod) : uniquement les sources
+application/node_modules
+application/.next
+application/coverage
+application/cache
+application/tsconfig.tsbuildinfo
