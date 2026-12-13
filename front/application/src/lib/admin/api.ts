@@ -21,8 +21,8 @@ export class AdminApiError extends Error {
 }
 
 type AdminRequestOptions = {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
-  /** Envoyé en JSON */
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  /** Envoyé en JSON, sauf un FormData (upload de fichiers) envoyé en multipart/form-data */
   body?: unknown;
   signal?: AbortSignal;
 };
@@ -37,12 +37,14 @@ export async function adminRequest<T>(path: string, { method = "GET", body, sign
   const token = getAuthToken();
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const isForm = body instanceof FormData;
+  // FormData : le navigateur pose lui-même le Content-Type (avec la boundary du multipart)
+  if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
 
   const response = await fetch(`${API_URL}${path}`, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     signal,
   });
 

@@ -3,7 +3,11 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use crate::{show_content::ShowContent, validation::nullable};
+use crate::{
+    pictures::model::{AdminPicture, PictureRef},
+    show_content::ShowContent,
+    validation::nullable,
+};
 
 /// Entrée du menu : le strict minimum pour construire l'arbre côté front.
 /// L'arbre est envoyé à plat (parentId) : c'est plus léger qu'un JSON imbriqué
@@ -24,6 +28,15 @@ pub struct CategoryLink {
     pub designation: String,
 }
 
+/// Sous-catégorie sur la page d'une catégorie : affichée en card, avec sa petite photo
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryCard {
+    pub slug: String,
+    pub designation: String,
+    pub small_picture: Option<PictureRef>,
+}
+
 /// Page category_show : le contenu complet, le parent et les enfants directs.
 #[derive(Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +48,11 @@ pub struct Category {
     /// ManyToOne parent (null pour une catégorie racine)
     pub parent: Option<Json<CategoryLink>>,
     /// OneToMany children, triés par désignation
-    pub children: Json<Vec<CategoryLink>>,
+    pub children: Json<Vec<CategoryCard>>,
+    /// Photo de la card de la catégorie
+    pub small_picture: Option<Json<PictureRef>>,
+    /// Photo du haut de la page catégorie
+    pub large_picture: Option<Json<PictureRef>>,
 }
 
 // --- Admin --------------------------------------------------------------------
@@ -61,6 +78,8 @@ pub struct AdminCategory {
     #[sqlx(flatten)]
     #[serde(flatten)]
     pub content: ShowContent,
+    pub small_picture: Option<Json<AdminPicture>>,
+    pub large_picture: Option<Json<AdminPicture>>,
 }
 
 /// POST /admin/categories

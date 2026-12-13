@@ -3,7 +3,7 @@
 
 mod admin_handlers;
 mod handlers;
-mod model;
+pub mod model;
 pub mod repository;
 
 use axum::{Router, routing::get};

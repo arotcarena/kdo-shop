@@ -10,6 +10,7 @@ import { useUpdateProduct } from "@/lib/admin/requests/mutations/products";
 import type { AdminProduct, ProductPatch } from "@/lib/admin/types";
 
 import { ProductCategoriesField } from "./product-categories-field";
+import { ProductPicturesField } from "./product-pictures-field";
 import { type ProductFormValues, productSchema } from "./product-schema";
 
 type FieldName = keyof ProductFormValues;
@@ -75,6 +76,10 @@ export function ProductForm({ product }: { product: AdminProduct }) {
 
   return (
     <div className="flex max-w-xl flex-col gap-8 xl:max-w-[1400px]">
+      <section className="flex flex-col gap-4">
+        <ProductPicturesField product={product} />
+      </section>
+
       <div className="flex flex-col gap-8 xl:flex-row xl:gap-12">
         <section className="flex flex-col gap-4 xl:w-1/2">
           <h2 className="font-semibold">Informations</h2>

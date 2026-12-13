@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 
 import { LoadMoreProducts } from "@/components/catalog/LoadMoreProducts";
+import { PictureImage } from "@/components/catalog/PictureImage";
 import { ProductCardItem, productGridClass } from "@/components/catalog/ProductCardItem";
 import { PageLoading } from "@/components/PageLoading";
 import { type MenuNode, getCategory, getCategoryProducts, getCategoryTree } from "@/lib/catalog";
@@ -59,6 +60,18 @@ async function CategoryContent({ params }: Pick<PageProps<"/categorie/[slug]">, 
         </Link>
       )}
 
+      {/* Grande photo (1200 × 675) : l'élément principal de la page, chargé en priorité */}
+      {category.largePicture && (
+        <PictureImage
+          picture={category.largePicture}
+          width={1200}
+          height={675}
+          fallbackAlt={category.designation}
+          priority
+          className="aspect-video w-full max-w-5xl rounded-lg"
+        />
+      )}
+
       <header className="flex flex-col gap-2">
         <h1 className="text-2xl font-bold">{category.designation}</h1>
         <p className="text-neutral-600">{category.shortDescription}</p>
@@ -66,15 +79,23 @@ async function CategoryContent({ params }: Pick<PageProps<"/categorie/[slug]">, 
 
       {category.children.length > 0 && (
         <nav aria-label="Sous-catégories">
-          <ul className="flex flex-wrap gap-2">
+          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6">
             {category.children.map((child) => (
               <li key={child.slug}>
+                {/* Card de sous-catégorie : sa petite photo (250 × 250) */}
                 <Link
                   href={categoryPath(child.slug)}
                   prefetch={true}
-                  className="block rounded-full border border-neutral-300 bg-white px-3 py-1 text-sm hover:border-neutral-500"
+                  className="flex h-full flex-col gap-2 rounded-lg border border-neutral-200 bg-white p-2 text-sm hover:border-neutral-400"
                 >
-                  {child.designation}
+                  <PictureImage
+                    picture={child.smallPicture}
+                    width={250}
+                    height={250}
+                    fallbackAlt={child.designation}
+                    className="aspect-square w-full rounded"
+                  />
+                  <span className="text-center font-medium">{child.designation}</span>
                 </Link>
               </li>
             ))}

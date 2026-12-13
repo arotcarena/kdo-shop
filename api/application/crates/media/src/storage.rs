@@ -1,0 +1,134 @@
+//! Emplacement des fichiers sur le disque :
+//!
+//! ```text
+//! <root>/pictures/<dossier…>/part_<n>/<nom>.webp       ← les originaux
+//! <root>/cache/<filtre>/<dossier…>/part_<n>/<nom>.webp  ← les filtres
+//! ```
+//!
+//! Le chemin relatif `<dossier…>/part_<n>/<nom>.webp` (« file ») est ce que
+//! le métier enregistre en base et ce que le front met dans les URLs.
+
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use super::{naming::unique_name, partition};
+
+const ORIGINALS_DIR: &str = "pictures";
+const CACHE_DIR: &str = "cache";
+
+pub struct Storage {
+    root: PathBuf,
+}
+
+impl Storage {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn original_path(&self, file: &str) -> PathBuf {
+        self.root.join(ORIGINALS_DIR).join(file)
+    }
+
+    pub fn cached_path(&self, filter: &str, file: &str) -> PathBuf {
+        self.root.join(CACHE_DIR).join(filter).join(file)
+    }
+
+    /// Enregistre un nouveau fichier dans `pictures/<directory…>/part_<n>/`
+    /// sous un nom unique. Renvoie son chemin relatif (« file »).
+    pub fn store(&self, directory: &[String], original_name: &str, extension: &str, bytes: &[u8]) -> io::Result<String> {
+        if let Some(bad) = directory.iter().find(|segment| !is_safe_segment(segment)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("nom de dossier invalide : {bad:?}")));
+        }
+        let directory = directory.join("/");
+        let dir = self.root.join(ORIGINALS_DIR).join(&directory);
+
+        let mut reserved = partition::reserve(&dir, || unique_name(original_name, extension))?;
+        if let Err(error) = reserved.file.write_all(bytes) {
+            let _ = fs::remove_file(&reserved.path);
+            return Err(error);
+        }
+        Ok(if directory.is_empty() { reserved.relative } else { format!("{directory}/{}", reserved.relative) })
+    }
+
+    /// Écrit le résultat d'un filtre. Atomique (fichier temporaire puis
+    /// `rename`) : une lecture simultanée ne voit jamais un fichier à moitié écrit.
+    pub fn write_cached(&self, filter: &str, file: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.cached_path(filter, file);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension(format!("tmp-{}", fastrand::u32(..)));
+        fs::write(&temporary, bytes)?;
+        fs::rename(&temporary, &path).inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+    }
+
+    /// Supprime un original et ses résultats de filtres. Un fichier déjà
+    /// absent n'est pas une erreur.
+    pub fn remove(&self, file: &str, filters: impl IntoIterator<Item = &'static str>) -> io::Result<()> {
+        if !is_safe_relative_path(file) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("chemin invalide : {file:?}")));
+        }
+        let paths = std::iter::once(self.original_path(file)).chain(filters.into_iter().map(|f| self.cached_path(f, file)));
+        for path in paths {
+            match fs::remove_file(path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Nom de dossier sûr : minuscules, chiffres, `-`, `_` (pas de `..`, de `/`…)
+fn is_safe_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Chemin relatif sûr (venu d'une URL ou de la base) : segments sûrs, et un
+/// nom de fichier avec une seule extension. Interdit `..`, les chemins
+/// absolus, les fichiers cachés, les encodages `%…`.
+pub fn is_safe_relative_path(file: &str) -> bool {
+    let mut segments = file.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let is_last = segments.peek().is_none();
+        let valid = if is_last {
+            matches!(segment.split_once('.'), Some((stem, extension))
+                if is_safe_segment(stem) && !extension.is_empty() && extension.bytes().all(|b| b.is_ascii_lowercase()))
+        } else {
+            is_safe_segment(segment)
+        };
+        if !valid {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_path_validation() {
+        assert!(is_safe_relative_path("bien-etre/cosmetique/part_1/creme-k3x9a2bq.webp"));
+        assert!(is_safe_relative_path("part_1/a.webp"));
+        assert!(!is_safe_relative_path("../etc/passwd"));
+        assert!(!is_safe_relative_path("a/../../b.webp"));
+        assert!(!is_safe_relative_path("/abs/a.webp"));
+        assert!(!is_safe_relative_path("a/.hidden.webp"));
+        assert!(!is_safe_relative_path("a/b%2e.webp"));
+        assert!(!is_safe_relative_path("a/part.lock.webp"));
+        assert!(!is_safe_relative_path("a/b"));
+        assert!(!is_safe_relative_path(""));
+    }
+}

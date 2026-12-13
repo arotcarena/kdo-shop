@@ -1,11 +1,16 @@
 //! Fixtures du catalogue (équivalent des DataFixtures Symfony).
 //!
-//!   cargo run --bin fixtures                     # 500 produits
-//!   cargo run --bin fixtures -- --products 200000 # pour tester les perfs
+//!   cargo run --bin fixtures                             # 500 produits
+//!   cargo run --bin fixtures -- --products 200000         # pour tester les perfs
+//!   cargo run --bin fixtures -- --product-pictures 500    # photos pour 500 produits (100 par défaut)
 //!
-//! ⚠️ VIDE les tables du catalogue (categories, products, product_categories)
-//! avant de les remplir. Crée (ou réinitialise) l'admin contact@kdo-shop.fr /
-//! password. Les autres users et les commandes ne sont pas touchés.
+//! ⚠️ VIDE les tables du catalogue (categories, products, product_categories,
+//! pictures) et le dossier des photos (MEDIA_DIR) avant de les remplir. Crée
+//! (ou réinitialise) l'admin contact@kdo-shop.fr / password. Les autres users
+//! et les commandes ne sont pas touchés.
+//!
+//! Photos : des dégradés générés, passés par le même pipeline que les uploads
+//! de l'admin (`api::media`) : c'est aussi l'exemple d'un import automatisé.
 //!
 //! Génération déterministe (pas d'aléatoire) : mêmes données à chaque
 //! lancement. Insertions en masse avec `UNNEST`, par paquets, dans une seule
@@ -14,8 +19,13 @@
 
 use std::collections::HashMap;
 
+use api::pictures::presets;
 use argon2::{Argon2, password_hash::PasswordHasher};
 use chrono::{Duration, Utc};
+use media::{
+    Media, Size, Source, Upload,
+    image::{DynamicImage, Rgb, RgbImage},
+};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -133,13 +143,100 @@ fn flatten(nodes: &'static [Node], ancestors: &[Uuid], out: &mut Vec<FlatCategor
     }
 }
 
+/// Valeur numérique d'un argument `--nom <n>`
+fn arg(name: &str, default: usize) -> usize {
+    std::env::args()
+        .skip_while(|arg| arg != name)
+        .nth(1)
+        .map(|n| n.parse().unwrap_or_else(|_| panic!("{name} attend un nombre")))
+        .unwrap_or(default)
+}
+
+/// Photo générée : un dégradé de couleur et un disque, différents selon `seed`.
+/// Générée en petit (1/8 du format final : ce binaire n'est pas optimisé en
+/// dev), puis agrandie par le pipeline (optimisé) comme une vraie photo.
+fn generated_picture(seed: usize, size: Size) -> DynamicImage {
+    let size = Size::new(size.width.div_ceil(8), size.height.div_ceil(8));
+    let hue = (seed * 47 % 360) as f32;
+    let [from, to] = [hsl(hue, 0.55, 0.62), hsl(hue + 50.0, 0.6, 0.35)];
+    let (width, height) = (size.width as f32, size.height as f32);
+    let radius = width.min(height) * 0.28;
+    DynamicImage::ImageRgb8(RgbImage::from_fn(size.width, size.height, |x, y| {
+        let (x, y) = (x as f32, y as f32);
+        let t = (x + y) / (width + height);
+        let inside = (x - width * 0.6).hypot(y - height * 0.45) < radius;
+        Rgb(std::array::from_fn(|c| {
+            let value = from[c] * (1.0 - t) + to[c] * t;
+            (if inside { value * 0.6 + 255.0 * 0.4 } else { value }) as u8
+        }))
+    }))
+}
+
+fn hsl(hue: f32, saturation: f32, lightness: f32) -> [f32; 3] {
+    let a = saturation * lightness.min(1.0 - lightness);
+    std::array::from_fn(|i| {
+        let k = ([0.0, 8.0, 4.0][i] + hue / 30.0) % 12.0;
+        255.0 * (lightness - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0))
+    })
+}
+
+/// Une photo à générer et enregistrer
+struct PictureJob {
+    id: Uuid,
+    product_id: Option<Uuid>,
+    position: i32,
+    name: String,
+    alt: String,
+    directory: Vec<String>,
+    size: Size,
+    filters: &'static [media::Filter],
+    seed: usize,
+}
+
+/// Génère et enregistre les photos en parallèle (un cœur par photo, via le
+/// pool de `Media`), puis les insère en base en une requête.
+async fn create_pictures(media: &Media, tx: &mut sqlx::PgConnection, jobs: Vec<PictureJob>) {
+    let tasks: Vec<_> = jobs
+        .iter()
+        .map(|job| {
+            let media = media.clone();
+            let (seed, size, filters) = (job.seed, job.size, job.filters);
+            let (original_name, directory) = (format!("{}.jpg", job.name), job.directory.clone());
+            tokio::spawn(async move {
+                let image = tokio::task::spawn_blocking(move || generated_picture(seed, size)).await.unwrap();
+                media.store(Upload { source: Source::Image(image), original_name, directory, size, filters }).await
+            })
+        })
+        .collect();
+    let mut files = Vec::with_capacity(jobs.len());
+    let mut sizes = Vec::with_capacity(jobs.len());
+    for task in tasks {
+        let stored = task.await.unwrap().expect("Traitement d'une photo impossible");
+        files.push(stored.file);
+        sizes.push(stored.size as i32);
+    }
+
+    sqlx::query(
+        "INSERT INTO pictures (id, product_id, name, alt, file, size, position)
+         SELECT * FROM UNNEST($1::uuid[], $2::uuid[], $3::text[], $4::text[], $5::text[], $6::int[], $7::int[])",
+    )
+    .bind(jobs.iter().map(|j| j.id).collect::<Vec<_>>())
+    .bind(jobs.iter().map(|j| j.product_id).collect::<Vec<_>>())
+    .bind(jobs.iter().map(|j| format!("{}.jpg", j.name)).collect::<Vec<_>>())
+    .bind(jobs.iter().map(|j| j.alt.as_str()).collect::<Vec<_>>())
+    .bind(&files)
+    .bind(&sizes)
+    .bind(jobs.iter().map(|j| j.position).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await
+    .expect("Insertion des photos impossible");
+}
+
 #[tokio::main]
 async fn main() {
-    let product_count: usize = std::env::args()
-        .skip_while(|arg| arg != "--products")
-        .nth(1)
-        .map(|n| n.parse().expect("--products attend un nombre"))
-        .unwrap_or(500);
+    let product_count = arg("--products", 500);
+    let product_picture_count = arg("--product-pictures", 100).min(product_count);
+    let started = std::time::Instant::now();
 
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL manquante");
     let db = PgPoolOptions::new()
@@ -152,10 +249,19 @@ async fn main() {
 
     let mut tx = db.begin().await.expect("Transaction impossible");
 
-    sqlx::query("TRUNCATE product_categories, products, categories")
+    sqlx::query("TRUNCATE product_categories, products, categories, pictures")
         .execute(&mut *tx)
         .await
         .expect("Purge impossible");
+
+    // Les fichiers des photos supprimées
+    let media = presets::media(std::env::var("MEDIA_DIR").unwrap_or_else(|_| "media".into()));
+    for dir in ["pictures", "cache"] {
+        match std::fs::remove_dir_all(media.root().join(dir)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("Purge des photos impossible : {error}"),
+            _ => {}
+        }
+    }
 
     // --- Catégories --------------------------------------------------------
     let mut categories = Vec::new();
@@ -179,6 +285,34 @@ async fn main() {
     .expect("Insertion des catégories impossible");
 
     let leaves: Vec<&FlatCategory> = categories.iter().filter(|c| c.node.product.is_some()).collect();
+
+    // Dossier des photos d'une catégorie : les slugs de la racine jusqu'à elle
+    let slug_of: HashMap<Uuid, &str> = categories.iter().map(|c| (c.id, c.node.slug)).collect();
+    let directory_of = |category: &FlatCategory| -> Vec<String> {
+        category.ancestors.iter().rev().map(|id| slug_of[id].to_owned()).chain([category.node.slug.to_owned()]).collect()
+    };
+    let mut picture_jobs = Vec::new();
+    // Petite et grande photo de chaque catégorie
+    for (index, category) in categories.iter().enumerate() {
+        for (slot, size) in [("small", presets::CATEGORY_SMALL), ("large", presets::CATEGORY_LARGE)] {
+            picture_jobs.push(PictureJob {
+                id: Uuid::now_v7(),
+                product_id: None,
+                position: 1,
+                name: format!("{}-{slot}", category.node.slug),
+                alt: category.node.designation.to_owned(),
+                directory: directory_of(category),
+                size,
+                filters: &[],
+                seed: index * 7 + if slot == "small" { 0 } else { 3 },
+            });
+        }
+    }
+    let category_picture_ids: Vec<(Uuid, Uuid, Uuid)> = categories
+        .iter()
+        .enumerate()
+        .map(|(index, c)| (c.id, picture_jobs[index * 2].id, picture_jobs[index * 2 + 1].id))
+        .collect();
 
     // --- Produits ----------------------------------------------------------
     let now = Utc::now();
@@ -216,8 +350,25 @@ async fn main() {
             let number = i + 1;
 
             ids.push(id);
-            slugs.push(format!("{product_slug}-{adjective_slug}-{number}"));
+            let slug = format!("{product_slug}-{adjective_slug}-{number}");
             let designation = format!("{product_name} {adjective} n°{number}");
+            // 1 à 3 photos pour les premiers produits
+            if i < product_picture_count {
+                for position in 1..=(i % 3 + 1) as i32 {
+                    picture_jobs.push(PictureJob {
+                        id: Uuid::now_v7(),
+                        product_id: Some(id),
+                        position,
+                        name: format!("{slug}-{position}"),
+                        alt: designation.clone(),
+                        directory: directory_of(leaf),
+                        size: presets::PRODUCT,
+                        filters: presets::PRODUCT_FILTERS,
+                        seed: i * 3 + position as usize,
+                    });
+                }
+            }
+            slugs.push(slug);
             short_descriptions.push(format!("{designation}, une idée cadeau qui fait plaisir."));
             meta_titles.push(format!("{designation} — idée cadeau"));
             designations.push(designation);
@@ -286,6 +437,21 @@ async fn main() {
         inserted = end;
     }
 
+    // --- Photos ---------------------------------------------------------------
+    let picture_count = picture_jobs.len();
+    create_pictures(&media, &mut tx, picture_jobs).await;
+    sqlx::query(
+        "UPDATE categories c SET small_picture_id = u.small, large_picture_id = u.large
+         FROM UNNEST($1::uuid[], $2::uuid[], $3::uuid[]) AS u(id, small, large)
+         WHERE c.id = u.id",
+    )
+    .bind(category_picture_ids.iter().map(|ids| ids.0).collect::<Vec<_>>())
+    .bind(category_picture_ids.iter().map(|ids| ids.1).collect::<Vec<_>>())
+    .bind(category_picture_ids.iter().map(|ids| ids.2).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await
+    .expect("Photos des catégories impossibles");
+
     // --- Utilisateur admin --------------------------------------------------
     // Créé s'il n'existe pas, sinon son mot de passe et ses rôles sont remis à zéro
     let password_hash = Argon2::default()
@@ -307,11 +473,17 @@ async fn main() {
     tx.commit().await.expect("Commit impossible");
 
     // Statistiques à jour pour le planificateur de requêtes après un gros import
-    sqlx::query("ANALYZE categories, products, product_categories")
+    sqlx::query("ANALYZE categories, products, product_categories, pictures")
         .execute(&db)
         .await
         .expect("ANALYZE impossible");
 
-    println!("{} catégories et {} produits créés", categories.len(), product_count);
+    println!(
+        "{} catégories, {} produits et {} photos créés en {:.1?}",
+        categories.len(),
+        product_count,
+        picture_count,
+        started.elapsed()
+    );
     println!("Admin : {ADMIN_EMAIL} / {ADMIN_PASSWORD}");
 }

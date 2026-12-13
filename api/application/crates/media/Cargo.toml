@@ -1,0 +1,20 @@
+[package]
+name = "media"
+version = "0.1.0"
+edition = "2024"
+description = "Photos : traitement (JPEG/PNG/WebP → WebP), stockage en part_N, filtres, service HTTP. Sans code métier."
+
+[dependencies]
+axum = { version = "0.8.9", features = ["multipart"] }
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+fastrand = "2.5.0"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+tokio = { version = "1.54.1", features = ["sync", "rt"] }
+tower-http = { version = "0.7.1", features = ["fs", "set-header"] }
+tracing = "0.1.44"
+# libwebp (C, compilé par cc) : la référence pour l'encodage WebP avec perte
+webp = { version = "0.3.1", default-features = false }
+
+[dev-dependencies]
+# Tests : formats refusés à l'upload (GIF)
+image = { version = "0.25.10", default-features = false, features = ["gif"] }

@@ -83,11 +83,9 @@ pub async fn update(
 
 /// DELETE /admin/products/{id} → 204
 pub async fn delete(_admin: AdminUser, State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
-    if repository::admin_delete(&state.db, id).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(AppError::NotFound)
-    }
+    let files = repository::admin_delete(&state.db, id).await?.ok_or(AppError::NotFound)?;
+    state.media.remove(files).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn trim(value: &mut Option<String>) {

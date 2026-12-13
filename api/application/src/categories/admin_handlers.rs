@@ -103,8 +103,11 @@ pub async fn update(
 /// DELETE /admin/categories/{id} → 204 ; 409 si elle a des sous-catégories
 pub async fn delete(_admin: AdminUser, State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
     match repository::admin_delete(&state.db, id).await {
-        Ok(true) => Ok(StatusCode::NO_CONTENT),
-        Ok(false) => Err(AppError::NotFound),
+        Ok(Some(files)) => {
+            state.media.remove(files).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(None) => Err(AppError::NotFound),
         Err(error) if pg_error_code(&error).as_deref() == Some(RESTRICT_VIOLATION) => Err(AppError::Conflict(
             "Cette catégorie a des sous-catégories : supprimez-les ou déplacez-les d'abord.",
         )),

@@ -1,0 +1,34 @@
+//! Réglages des photos du site (≈ la config de Vich + les filter_sets de Liip).
+
+use media::{Filter, Media, Size};
+
+/// Aucun fichier produit (photo ou vignette) ne dépasse 100 Ko
+pub const MAX_BYTES: usize = 100_000;
+
+/// Fichier envoyé : 20 Mo au plus (une photo de téléphone en fait 3 à 8)
+pub const MAX_UPLOAD_BYTES: usize = 20 * 1024 * 1024;
+/// Requête d'upload des photos d'un produit (plusieurs fichiers)
+pub const MAX_REQUEST_BYTES: usize = 100 * 1024 * 1024;
+
+/// Photo d'un produit : carré de 1200 px
+pub const PRODUCT: Size = Size::new(1200, 1200);
+/// Grande photo d'une catégorie (haut de la page catégorie) : 16:9
+pub const CATEGORY_LARGE: Size = Size::new(1200, 675);
+/// Petite photo d'une catégorie (card)
+pub const CATEGORY_SMALL: Size = Size::new(250, 250);
+
+/// Photo d'un produit sur sa card (listes de produits)
+pub const PRODUCT_CARD: Filter = Filter::new("product_card", 250, 250);
+
+/// Tous les filtres : `/media/cache/<nom>/…`
+pub const FILTERS: &[Filter] = &[PRODUCT_CARD];
+/// Filtres préparés dès l'upload d'une photo de produit (n'importe laquelle
+/// peut devenir la photo principale)
+pub const PRODUCT_FILTERS: &[Filter] = &[PRODUCT_CARD];
+
+/// Dossier des photos d'un produit sans catégorie
+pub const NO_CATEGORY_DIR: &str = "sans-categorie";
+
+pub fn media(root: impl Into<std::path::PathBuf>) -> Media {
+    Media::new(root, MAX_BYTES, FILTERS)
+}

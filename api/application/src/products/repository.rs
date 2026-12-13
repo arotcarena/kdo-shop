@@ -5,8 +5,7 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use super::model::{AdminProduct, AdminProductListItem, Product, ProductCard, ProductPatch};
-use crate::validation::slugify;
-use crate::show_content_columns;
+use crate::{admin_picture_json, picture_json, show_content_columns, validation::slugify};
 
 /// Colonnes du prix (alias de table `p`). La remise n'est renvoyée que si elle
 /// est encore valable : calcul fait par Postgres, sur la ligne déjà lue.
@@ -17,6 +16,17 @@ macro_rules! price_columns {
               THEN p.price_discount END AS price_discount,
          CASE WHEN p.price_discount_expires_at > now()
               THEN p.price_discount_expires_at END AS price_discount_expires_at"
+    };
+}
+
+/// Photo principale d'un produit (alias `p`) : la position la plus basse, lue
+/// dans l'index (product_id, position) INCLUDE (file, alt), sans la table.
+macro_rules! main_picture_column {
+    () => {
+        concat!(
+            "(SELECT ", picture_json!("pi"), " FROM pictures pi
+              WHERE pi.product_id = p.id ORDER BY pi.position LIMIT 1) AS picture"
+        )
     };
 }
 
@@ -40,6 +50,8 @@ pub async fn list_by_category(
             sqlx::query_as::<_, ProductCard>(concat!(
                 "SELECT p.id, p.slug, p.designation, p.short_description, ",
                 price_columns!(),
+                ", ",
+                main_picture_column!(),
                 "
                  FROM product_categories pc
                  JOIN products p ON p.id = pc.product_id
@@ -58,6 +70,8 @@ pub async fn list_by_category(
             sqlx::query_as::<_, ProductCard>(concat!(
                 "SELECT p.id, p.slug, p.designation, p.short_description, ",
                 price_columns!(),
+                ", ",
+                main_picture_column!(),
                 "
                  FROM product_categories pc
                  JOIN products p ON p.id = pc.product_id
@@ -89,7 +103,12 @@ pub async fn find_by_slug(db: &PgPool, slug: &str) -> sqlx::Result<Option<Produc
              FROM product_categories pc
              JOIN categories c ON c.id = pc.category_id
              -- Uniquement les catégories choisies, pas les ancêtres hérités
-             WHERE pc.product_id = p.id AND NOT pc.inherited) AS categories
+             WHERE pc.product_id = p.id AND NOT pc.inherited) AS categories,
+            (SELECT coalesce(json_agg(",
+        picture_json!("pi"),
+        " ORDER BY pi.position), '[]'::json)
+             FROM pictures pi
+             WHERE pi.product_id = p.id) AS pictures
          FROM products p
          WHERE p.slug = $1"
     ))
@@ -104,10 +123,12 @@ pub async fn find_by_slug(db: &PgPool, slug: &str) -> sqlx::Result<Option<Produc
 macro_rules! admin_list_sql {
     ($filter:literal) => {
         concat!(
-            "SELECT id, slug, designation, price_standard, price_discount, price_discount_expires_at, updated_at
-             FROM products ",
+            "SELECT p.id, p.slug, p.designation, p.price_standard, p.price_discount, p.price_discount_expires_at, ",
+            main_picture_column!(),
+            ", p.updated_at
+             FROM products p ",
             $filter,
-            " ORDER BY id DESC LIMIT $1 OFFSET $2"
+            " ORDER BY p.id DESC LIMIT $1 OFFSET $2"
         )
     };
 }
@@ -123,7 +144,7 @@ pub async fn admin_list(
     offset: i64,
 ) -> sqlx::Result<(Vec<AdminProductListItem>, i64)> {
     let (list_sql, count_sql) = if search.is_some() {
-        (admin_list_sql!("WHERE designation ILIKE $3"), "SELECT count(*) FROM products WHERE designation ILIKE $1")
+        (admin_list_sql!("WHERE p.designation ILIKE $3"), "SELECT count(*) FROM products WHERE designation ILIKE $1")
     } else {
         (admin_list_sql!(""), "SELECT count(*) FROM products")
     };
@@ -144,7 +165,12 @@ pub async fn admin_find_by_id(conn: &mut PgConnection, id: Uuid) -> sqlx::Result
         show_content_columns!("p"),
         ", p.price_standard, p.price_discount, p.price_discount_expires_at,
             ARRAY(SELECT pc.category_id FROM product_categories pc
-                  WHERE pc.product_id = p.id AND NOT pc.inherited) AS category_ids
+                  WHERE pc.product_id = p.id AND NOT pc.inherited) AS category_ids,
+            (SELECT coalesce(json_agg(",
+        admin_picture_json!("pi"),
+        " ORDER BY pi.position), '[]'::json)
+             FROM pictures pi
+             WHERE pi.product_id = p.id) AS pictures
          FROM products p
          WHERE p.id = $1"
     ))
@@ -220,11 +246,22 @@ pub async fn admin_update(db: &PgPool, id: Uuid, patch: &ProductPatch) -> sqlx::
     Ok(product)
 }
 
-/// false si le produit n'existait pas. Ses liens avec les catégories partent
-/// avec lui (ON DELETE CASCADE).
-pub async fn admin_delete(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
-    let result = sqlx::query("DELETE FROM products WHERE id = $1").bind(id).execute(db).await?;
-    Ok(result.rows_affected() == 1)
+/// Supprime un produit et renvoie les fichiers de ses photos, à supprimer du
+/// disque (None si le produit n'existait pas). Ses liens avec les catégories
+/// et ses photos partent avec lui (ON DELETE CASCADE) ; les photos sont
+/// supprimées explicitement d'abord pour récupérer leurs fichiers.
+pub async fn admin_delete(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Vec<String>>> {
+    let mut tx = db.begin().await?;
+    let files: Vec<String> = sqlx::query_scalar("DELETE FROM pictures WHERE product_id = $1 RETURNING file")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let result = sqlx::query("DELETE FROM products WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    if result.rows_affected() == 0 {
+        return Ok(None);
+    }
+    tx.commit().await?;
+    Ok(Some(files))
 }
 
 /// Remplace les catégories directes d'un produit, puis recalcule ses liens hérités.

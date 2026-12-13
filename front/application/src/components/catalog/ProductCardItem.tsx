@@ -4,6 +4,7 @@ import type { ProductCard } from "@/lib/api/types";
 import { productPath } from "@/lib/routes";
 import { Card } from "@/ui/Card";
 
+import { PictureImage } from "./PictureImage";
 import { PriceTag } from "./PriceTag";
 
 /**
@@ -19,6 +20,15 @@ export function ProductCardItem({ product }: { product: ProductCard }) {
     <li>
       <Link href={productPath(product.slug)} prefetch={true} className="block h-full">
         <Card className="flex h-full flex-col gap-2 hover:border-neutral-400">
+          {/* Filtre product_card : 250 × 250 (~10 Ko) au lieu de la photo de 1200 px */}
+          <PictureImage
+            picture={product.picture}
+            filter="product_card"
+            width={250}
+            height={250}
+            fallbackAlt={product.designation}
+            className="mx-auto aspect-square w-full max-w-[250px] rounded"
+          />
           <h2 className="font-medium">{product.designation}</h2>
           <p className="flex-1 text-sm text-neutral-600">{product.shortDescription}</p>
           <PriceTag price={product.price} />
