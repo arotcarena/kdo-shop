@@ -1,1 +1,3 @@
 /target
+# Point de montage de ./media (dossier racine du projet), créé par Docker
+/media

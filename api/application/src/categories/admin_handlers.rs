@@ -69,10 +69,8 @@ pub async fn update(
     Path(id): Path<Uuid>,
     Json(mut patch): Json<CategoryPatch>,
 ) -> AppResult<Json<AdminCategory>> {
-    for value in [&mut patch.slug, &mut patch.designation, &mut patch.meta_title] {
-        if let Some(v) = value {
-            *v = v.trim().to_owned();
-        }
+    for value in [&mut patch.slug, &mut patch.designation, &mut patch.meta_title].into_iter().flatten() {
+        *value = value.trim().to_owned();
     }
     let mut violations = Violations::default();
     violations.slug("slug", patch.slug.as_deref());
@@ -103,8 +101,11 @@ pub async fn update(
 /// DELETE /admin/categories/{id} → 204 ; 409 si elle a des sous-catégories
 pub async fn delete(_admin: AdminUser, State(state): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
     match repository::admin_delete(&state.db, id).await {
-        Ok(true) => Ok(StatusCode::NO_CONTENT),
-        Ok(false) => Err(AppError::NotFound),
+        Ok(Some(files)) => {
+            state.media.remove(files).await;
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Ok(None) => Err(AppError::NotFound),
         Err(error) if pg_error_code(&error).as_deref() == Some(RESTRICT_VIOLATION) => Err(AppError::Conflict(
             "Cette catégorie a des sous-catégories : supprimez-les ou déplacez-les d'abord.",
         )),

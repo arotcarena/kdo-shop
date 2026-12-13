@@ -28,7 +28,7 @@ Ce critère guide les choix techniques :
 
 | Partie  | Statut                                                                                                                                                                      |
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `api/`  | **Base définitive.** On la construit proprement pour la réutiliser telle quelle. Modèle de données complet (catalogue + commandes + users), routes du catalogue, authentification, routes d'administration, fixtures. |
+| `api/`  | **Base définitive.** On la construit proprement pour la réutiliser telle quelle. Modèle de données complet (catalogue + photos + commandes + users), routes du catalogue, authentification, routes d'administration, upload et traitement des photos, fixtures. |
 | `front/` | Front **Next.js** (App Router, TypeScript). Site public : accueil, menu des catégories, pages catégorie et produit. Admin (`/kfp-admin`) : produits et catégories. |
 
 ## Périmètre actuel et suite
@@ -46,10 +46,14 @@ Fait :
 - **Administration** (`/kfp-admin`, connexion sur `/login`) : pages Produits et
   Catégories (liste avec recherche et pagination, création, édition,
   suppression). Voir [Admin](#admin-kfp-admin).
+- **Photos** des produits (plusieurs, ordonnées) et des catégories (petite et
+  grande) : upload dans l'admin, conversion en WebP, redimensionnement,
+  compression sous 100 Ko, vignettes. Voir [Photos](#photos).
 
 Volontairement pas encore fait (prévu plus tard) : filtres, panier, checkout,
-photos des produits et des catégories, gestion des users dans l'admin
-(profil, changement de mot de passe, mot de passe oublié), refresh token.
+gestion des users dans l'admin (profil, changement de mot de passe, mot de
+passe oublié), refresh token, saisie du texte alternatif des photos dans
+l'admin (l'API l'accepte déjà à l'upload).
 
 Le design reste **volontairement minimal** : cards très simples pour les
 listings, et pour les pages show un affichage brut des champs.
@@ -61,9 +65,11 @@ rust-shop/
 ├── compose.yaml        # Les services Docker de dev (api, database, front)
 ├── .env                # TOUTES les variables d'environnement (UID/GID, Postgres, RUST_LOG, CORS, URLs de l'API…), non versionné
 ├── bash_aliases.sh     # Raccourcis pour lancer les commandes dans les conteneurs
+├── media/              # Fichiers uploadés (photos…) et vignettes, monté dans /app/media de l'api, non versionné
 ├── api/
 │   ├── Dockerfile      # Image de dev Rust
 │   └── application/    # Le projet Cargo (monté dans /app dans le conteneur)
+│       └── crates/media/  # Crate interne : traitement et stockage des photos, sans code métier
 └── front/
     ├── Dockerfile      # Image de dev Node + pnpm
     └── application/    # Le projet Next.js (monté dans /app dans le conteneur)
@@ -72,6 +78,11 @@ rust-shop/
 Chaque partie suit le même schéma : un `Dockerfile` à la racine du dossier et le
 code dans `application/`. Seul `application/` est monté dans le conteneur, ce
 qui garde le code séparé de la configuration Docker.
+
+**Les fichiers uploadés sont hors du code**, dans `media/` à la racine. Le
+même dossier est monté dans le conteneur de l'api en dev et en prod : en
+prod, il survit ainsi aux déploiements (le code est remplacé, les photos
+restent). Il est à sauvegarder, sauf `media/cache/` qui se régénère.
 
 ## Environnement de dev (Docker)
 
@@ -94,11 +105,15 @@ Tout tourne dans Docker : rien à installer sur la machine hôte à part Docker.
 
 ### Service `api` (Rust)
 
-- Image `rust:1-slim` (toolchain stable officielle).
+- Image `rust:1-slim` (toolchain stable officielle), plus **Clippy** (`rustup component add clippy` dans le Dockerfile).
 - `CARGO_TARGET_DIR=/cargo-target` : la compilation se fait **hors du bind
   mount**, dans un volume nommé (`api-target`). C'est plus rapide et le dossier
   du code reste propre.
 - `api-cargo-registry` : un volume qui sert de cache des crates téléchargées.
+- `./media` → `/app/media` (bind mount ; chemin fixé dans `src/config.rs`) :
+  les fichiers uploadés, hors du code, comme en prod. Monté à l'intérieur du
+  bind mount `/app`, Docker crée pour cela un dossier vide
+  `api/application/media/` sur l'hôte (point de montage, ignoré par git).
 - Port **8080**. On a retenu 8080 parce que c'est le port courant d'un backend
   et qu'il ne provoque pas de conflit avec les outils JS, qui utilisent souvent
   3000.
@@ -158,6 +173,7 @@ istart                   # conteneurs + API (arrière-plan) + front (pnpm dev, p
 iapi                     # relance l'API (après une modification du code Rust)
 iapilogs                 # suit les logs de l'API lancée en arrière-plan
 icargo <cmd>             # cargo dans le conteneur api   (ex : icargo run --bin fixtures)
+iclippy                  # Clippy (linter Rust) sur toute l'API, tests compris
 ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 ```
 
@@ -186,6 +202,12 @@ ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 | `API_URL`             | front   | `http://api:8080`       | API vue **depuis le serveur Next** (réseau Docker interne)                |
 | `NEXT_PUBLIC_API_URL` | front   | `http://localhost:8080` | API vue **depuis le navigateur**                                          |
 
+**Ce qui est identique dans tous les environnements n'est pas une variable
+d'environnement** : c'est une constante versionnée de `src/config.rs`
+(≈ `config/*.yaml` de Symfony), vérifiée à la compilation. Ex. :
+`MEDIA_DIR = "/app/media"`, le dossier des fichiers uploadés dans le
+conteneur (seul le dossier de l'hôte monté dessus change).
+
 **Toutes les variables d'environnement sont dans le `.env` à la racine du
 projet**, chargé dans les services `api` et `front` par `env_file: .env` dans
 `compose.yaml`. On n'écrit aucune variable dans `compose.yaml` lui-même. Après
@@ -199,15 +221,27 @@ du build** (`next build`) : il faut rebuilder le front après l'avoir changée.
 | Brique      | Rôle                                                                                                                                                                                                  |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **axum**    | Framework web (routes, handlers, extracteurs). Maintenu par l'équipe tokio.                                                                                                                            |
+| **Clippy** | Linter officiel de Rust (≈ ESLint / PHPStan), installé dans l'image de dev. `iclippy` doit passer sans avertissement. Un avertissement qu'on choisit d'ignorer l'est localement (`#[allow(clippy::…)]`), avec la raison en commentaire. |
 | **tokio**   | Runtime async : exécute les `async fn`, fournit les I/O réseau. Indispensable à axum. `#[tokio::main]` démarre le runtime.                                                                              |
 | **sqlx**    | Accès à la base en **SQL écrit à la main**, async. Pool de connexions et migrations intégrés.                                                                                                       |
 | **PostgreSQL** | Base de données. Elle gère sans difficulté des dizaines de millions de lignes avec de bons index.                                                                                     |
 | **serde / serde_json** | Conversion structs Rust ↔ JSON (`#[derive(Serialize, Deserialize)]`), utilisée par le type `Json` d'axum. Le code est généré à la compilation, ce qui rend la conversion très rapide. |
 | **uuid / chrono** | Types Rust pour les colonnes `UUID` et `TIMESTAMPTZ` (features `uuid` et `chrono` de sqlx).                                                                                      |
 | **tracing** | Logs structurés. Le niveau est piloté par `RUST_LOG` dans `.env` (`info` par défaut).                                                                                                          |
-| **tower-http** | Middlewares HTTP. Pour l'instant uniquement le **CORS**, pour que le navigateur appelle l'API directement.                                                                               |
+| **tower-http** | Middlewares HTTP : **CORS** (le navigateur appelle l'API directement), `ServeDir` (service des photos) et `Cache-Control` sur les photos. |
 | **argon2** | Hash des mots de passe (argon2id). Compilé en mode optimisé même en dev (`[profile.dev.package.argon2]`) : sinon une connexion prendrait plusieurs secondes. |
 | **jsonwebtoken** | Tokens JWT (HS256) de l'authentification. Backend crypto `rust_crypto`.                                                                                                           |
+| **image** | Décodage des photos uploadées (JPEG, PNG, WebP uniquement), orientation EXIF. |
+| **fast_image_resize** | Redimensionnement en SIMD (AVX2/SSE4/NEON), plusieurs fois plus rapide que celui de `image`. |
+| **webp** | Encodage WebP **avec perte** via **libwebp** (la bibliothèque de référence de Google, compilée depuis le C par `cc`). Aucun encodeur Rust pur ne fait du WebP avec perte de qualité équivalente. |
+| **fastrand** | Suffixe aléatoire des noms de fichiers (pas besoin d'aléatoire cryptographique). |
+
+Ces quatre crates sont utilisées uniquement par la crate interne `media`
+(`crates/media`, voir [Photos](#photos)). Elle est compilée en mode
+optimisé même en dev, avec ses dépendances (`[profile.dev.package.*]`),
+comme argon2 : sinon un upload prendrait plusieurs secondes. Optimiser les
+seules dépendances ne suffit pas : le code générique de `fast_image_resize`
+est compilé dans la crate qui l'appelle, d'où une crate à part.
 
 Le build de production (`cargo build --release`) est réglé pour la vitesse
 d'exécution : `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`.
@@ -216,11 +250,17 @@ d'exécution : `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`.
 
 ```
 api/application/
+├── Cargo.toml            # Workspace : l'API + les crates internes de crates/
 ├── build.rs              # Recompile quand une migration est ajoutée
 ├── migrations/           # Migrations SQL versionnées (<timestamp>_<nom>.sql)
+├── crates/
+│   └── media/            # Traitement et stockage des photos, SANS AUCUN code métier (voir Photos)
 └── src/
-    ├── main.rs           # Démarrage : logs, pool, migrations, CORS, routeur, serveur
-    ├── state.rs          # AppState : état partagé (pool PgPool, clés JWT)
+    ├── main.rs           # Lanceur : appelle `api::app::run()`
+    ├── lib.rs            # La lib `api` : tous les modules (réutilisés par les binaires : fixtures, imports…)
+    ├── app.rs            # Démarrage : logs, pool, migrations, CORS, routeur, serveur
+    ├── state.rs          # AppState : état partagé (pool PgPool, clés JWT, Media)
+    ├── config.rs         # Configuration fixe et versionnée (≈ config/*.yaml de Symfony) : MEDIA_DIR…
     ├── error.rs          # AppError → réponse HTTP JSON (401, 403, 404, 409, 422…), `?` utilisable partout
     ├── pagination.rs     # Pagination par curseur (site) et par numéro de page (admin)
     ├── validation.rs     # Validation des formulaires (≈ contraintes Symfony), slugify
@@ -237,8 +277,13 @@ api/application/
     │   └── handlers.rs   # Handlers HTTP : extraient les paramètres, appellent le repository
     ├── categories/       # Arbre des catégories, category_show (+ admin_handlers.rs)
     ├── products/         # Produits d'une catégorie, product_show (+ admin_handlers.rs)
+    ├── pictures/         # Photos : tailles et filtres du site (presets.rs), SQL, routes d'upload de l'admin
     └── purchases/        # Commandes (modèle + repository, pas encore de routes)
 ```
+
+- **Le code est dans une lib** (`src/lib.rs`), `main.rs` ne fait que la
+  lancer : les autres binaires (`src/bin/`, fixtures et futurs imports)
+  utilisent exactement le même code que le serveur.
 
 - **Un module par domaine métier**, chacun avec le même découpage. Chaque
   domaine expose son `router()`, fusionné dans `main.rs`.
@@ -275,9 +320,14 @@ api/application/
 | GET     | `/health`     | `ok` si l'API répond **et** que la base est joignable (sinon 503)           |
 | POST    | `/auth/login` | `{ email, password }` → `{ token }` (JWT valable 8 h). 401 si les identifiants sont faux |
 | GET     | `/categories` | **Toutes** les catégories à plat `{ id, parentId, slug, designation }[]`, triées par désignation (pour le menu, pas de pagination : quelques centaines au plus) |
-| GET     | `/categories/{slug}` | Une `Category` (ShowContent + `parent` + `children` directs), 404 si inconnue |
-| GET     | `/categories/{slug}/products` | `{ items: ProductCard[], nextCursor }`, paginé comme `/users`. Liste vide si le slug est inconnu |
-| GET     | `/products/{slug}` | Un `Product` (ShowContent + `price` + `categories` directes), 404 s'il n'existe pas |
+| GET     | `/categories/{slug}` | Une `Category` (ShowContent + `parent` + `children` directs avec leur `smallPicture` + `smallPicture` + `largePicture`), 404 si inconnue |
+| GET     | `/categories/{slug}/products` | `{ items: ProductCard[], nextCursor }`, paginé comme `/users`. Chaque card a sa `picture` (position 1, ou `null`). Liste vide si le slug est inconnu |
+| GET     | `/products/{slug}` | Un `Product` (ShowContent + `price` + `categories` directes + `pictures` triées par position), 404 s'il n'existe pas |
+| GET     | `/media/files/{file}` | Un fichier (photo…), tel qu'enregistré (`file` vient du JSON) |
+| GET     | `/media/cache/{filtre}/{file}` | La photo passée par un filtre (ex. `product_card` : 250 × 250), générée à la première demande si besoin |
+
+Une photo est renvoyée sous la forme `{ file, alt }` : le front construit
+l'URL (`/media/files/{file}` ou `/media/cache/{filtre}/{file}`).
 
 Routes d'administration : toutes exigent `Authorization: Bearer <token>` d'un
 utilisateur `ROLE_ADMIN` (401 sans token valide, 403 sans le rôle).
@@ -288,14 +338,18 @@ utilisateur `ROLE_ADMIN` (401 sans token valide, 403 sans le rôle).
 | GET     | `/admin/users/{id}` | Un `User` (`id`, `email`, `roles`, dates) |
 | GET     | `/admin/products` | `{ items, totalItems }`, `?page=`, `?itemsPerPage=` (20 par défaut, 100 max), `?search=` (contient, sur la désignation). Du plus récent au plus ancien. Prix brut (remise même expirée) |
 | POST    | `/admin/products` | `{ designation }` → 201 `{ id }`. Slug déduit de la désignation (suffixé s'il est pris), prix 0 |
-| GET     | `/admin/products/{id}` | ShowContent + `price` + `categoryIds` (catégories directes) |
+| GET     | `/admin/products/{id}` | ShowContent + `price` + `categoryIds` (catégories directes) + `pictures` (`{ id, name, alt, file, size, position }[]`) |
 | PATCH   | `/admin/products/{id}` | N'importe quel sous-ensemble de `slug`, `designation`, `shortDescription`, `longDescription`, `metaTitle`, `metaDescription`, `priceStandard`, `priceDiscount` (`null` = pas de remise), `priceDiscountExpiresAt` (`null` = sans fin), `categoryIds`. Renvoie le produit à jour |
-| DELETE  | `/admin/products/{id}` | 204 |
+| DELETE  | `/admin/products/{id}` | 204. Ses photos sont supprimées (base et fichiers) |
+| POST    | `/admin/products/{id}/pictures` | `multipart/form-data` : un ou plusieurs champs `files` (+ `alt` facultatif). Ajoutées à la suite (positions max + 1…), dans l'ordre d'envoi. Renvoie le produit à jour. 422 si un fichier n'est pas une image JPEG, PNG ou WebP valide |
+| PUT     | `/admin/products/{id}/pictures/order` | `{ pictureIds }` : toutes les photos du produit, dans le nouvel ordre (positions 1, 2…). Renvoie le produit à jour |
 | GET     | `/admin/categories` | `{ items, totalItems }`, mêmes paramètres, tri par désignation |
 | POST    | `/admin/categories` | `{ designation, parentId? }` → 201 `{ id }` |
-| GET     | `/admin/categories/{id}` | ShowContent + `parentId` |
+| GET     | `/admin/categories/{id}` | ShowContent + `parentId` + `smallPicture` + `largePicture` |
 | PATCH   | `/admin/categories/{id}` | Sous-ensemble de `slug`, `designation`, descriptions, meta, `parentId` (`null` = racine). 422 si le parent est la catégorie elle-même ou une de ses descendantes |
-| DELETE  | `/admin/categories/{id}` | 204 ; **409** si elle a des sous-catégories |
+| DELETE  | `/admin/categories/{id}` | 204 ; **409** si elle a des sous-catégories. Ses photos sont supprimées |
+| PUT     | `/admin/categories/{id}/pictures/{small\|large}` | `multipart/form-data` : un champ `file` (+ `alt` facultatif). Remplace la photo (l'ancienne est supprimée). Renvoie la catégorie à jour |
+| DELETE  | `/admin/pictures/{id}` | 204. Supprime la photo (base, fichier, vignettes). Pour un produit, les positions suivantes sont décalées |
 
 Erreurs de validation : **422** `{ error, violations: [{ field, message }] }`,
 avec `field` en camelCase comme dans le JSON envoyé (slug déjà pris, champ
@@ -356,8 +410,9 @@ sont **en centimes** (entiers), les dates en `TIMESTAMPTZ`.
 | --- | --- | --- |
 | `User` | `users` | `email` (identifiant de connexion, unique sans tenir compte de la casse), `password_hash` (argon2id), `roles` (`TEXT[]`, à la Symfony : `ROLE_ADMIN`…). |
 | `ShowContentTrait` | colonnes dans `categories` et `products` | `slug` (unique), `designation`, `short_description`, `long_description`, `meta_title`, `meta_description`, `created_at`, `updated_at`. En Rust : la struct `ShowContent`, embarquée avec `#[sqlx(flatten)]` + `#[serde(flatten)]` (Rust compose au lieu d'hériter). |
-| `Category` | `categories` | `parent_id` (ManyToOne, NULL = racine) ; les `children` sont l'inverse via l'index sur `parent_id`. |
+| `Category` | `categories` | `parent_id` (ManyToOne, NULL = racine) ; les `children` sont l'inverse via l'index sur `parent_id`. `small_picture_id` et `large_picture_id` (OneToOne vers `pictures`, `ON DELETE SET NULL`). |
 | `Product` | `products` + `product_categories` | ManyToMany avec Category via `product_categories` (colonne `inherited`, voir plus bas). |
+| `Picture` | `pictures` | `name` (nom du fichier d'origine), `alt`, `file` (chemin relatif du WebP enregistré), `size` (octets), `position` (ordre des photos d'un produit, de 1 à n sans trou : la 1 est celle de la card). `product_id` (ManyToOne inverse de `Product.pictures`, `ON DELETE CASCADE`), NULL pour une photo de catégorie. Index `(product_id, position)`. |
 | `Price` (OneToOne) | colonnes `price_standard`, `price_discount`, `price_discount_expires_at` de `products` | **Intégré à la ligne du produit** (≈ Embeddable Doctrine) : aucune jointure pour afficher un prix. Exposé en objet `price` dans le JSON. `discountExpiresAt` est nullable (remise sans fin). |
 | `Purchase` | `purchases` | Coordonnées du client, dates `paid_at`, `sent_at`, `delivered_at`, `cancelled_at`. |
 | `Address` (OneToOne ×2) | colonnes `shipping_*` et `billing_*` de `purchases` | **Intégrée** à la commande. `postal_code` : 5 caractères (CHECK). |
@@ -392,6 +447,167 @@ reste ainsi un simple parcours d'index, sans requête récursive.
   2 requêtes en SQL récursif, quel que soit le nombre de produits) à chaque
   changement : catégories d'un produit, **déplacement** d'une catégorie (pour
   tous les produits de sa branche), suppression d'une catégorie.
+
+## Photos
+
+Équivalent de **VichUploaderBundle** (upload, nommage, rangement) et de
+**LiipImagineBundle** (filtres), écrit à la main. Deux parties :
+
+- **`crates/media`** : une crate à part, **sans aucun code métier** (ni SQL,
+  ni produit, ni catégorie : le compilateur le garantit). Un fichier par
+  responsabilité :
+
+  | Fichier | Rôle |
+  | --- | --- |
+  | `decode.rs` | Octets → image : JPEG, PNG, WebP uniquement, orientation EXIF, limites |
+  | `resize.rs` | Redimensionnement « cover » à un format exact (fast_image_resize) |
+  | `encode.rs` | Image → WebP de N octets au plus (libwebp, recherche de la qualité) |
+  | `naming.rs` | Nom unique : nom d'origine + suffixe aléatoire |
+  | `sharding.rs` | Rangement sur 3 niveaux de 99 entrées (`dir_1/dir_1/dir_1/`…), compteur sous verrou de fichier |
+  | `storage.rs` | Chemins sur le disque, écriture (atomique pour les filtres), suppression. Range des octets : servira aussi aux futurs types de fichiers |
+  | `filter.rs` | Filtres nommés (≈ `filter_sets` de Liip) |
+  | `pipeline.rs` | Enchaînement décodage → redimensionnement → encodage (+ filtres) |
+  | `service.rs` | `Media` : la façade (`store`, `remove`, `filtered`), pool CPU borné |
+  | `multipart.rs` | Lecture d'un formulaire `multipart/form-data` |
+  | `serve.rs` | `GET /media/*` : fichiers + filtres générés à la demande |
+
+- **`src/pictures/`** : le métier. Les formats et filtres du site
+  (`presets.rs`), le SQL et les routes de l'admin.
+
+### Traitement (à l'upload)
+
+1. **Formats acceptés : JPEG, PNG et WebP**, reconnus à leur contenu (octets
+   magiques), pas à l'extension ni au `Content-Type` envoyé. Tout le reste →
+   422. Dimensions limitées (12 000 px) pour refuser les « bombes »
+   (image minuscule en octets, énorme une fois décodée).
+2. **Orientation EXIF** appliquée (photos de téléphone prises en portrait).
+3. **Redimensionnement « cover »** : l'image remplit exactement le format
+   cible, l'excédent est rogné au centre (ni déformation ni bandes) :
+
+   | Photo | Format |
+   | --- | --- |
+   | Produit | 1200 × 1200 (carré) |
+   | Catégorie, grande (`largePicture`, haut de la page catégorie) | 1200 × 675 (16:9) |
+   | Catégorie, petite (`smallPicture`, card de la catégorie) | 250 × 250 |
+
+4. **Conversion en WebP, toujours ≤ 100 Ko** : encodage avec perte en
+   qualité 80, et si le fichier dépasse 100 Ko, recherche dichotomique de la
+   meilleure qualité qui tient sous la limite (6 encodages au plus).
+5. **Vignettes préparées tout de suite** (voir Filtres) : le premier visiteur
+   ne les attend jamais.
+
+Mesuré (build release, une photo de 12 Mpx en JPEG) : décodage 41 ms,
+redimensionnement 19 ms, encodage 69 ms. Pire cas (bruit pur, qui oblige à
+baisser la qualité en plusieurs passes) : 0,9 s, sous 100 Ko. En dev, un PNG
+de 12 Mo et un WebP envoyés ensemble : 0,25 s pour toute la requête.
+
+Le travail (CPU) tourne dans `spawn_blocking`, hors des threads qui
+répondent aux requêtes, et un sémaphore limite les traitements simultanés au
+nombre de cœurs : un gros upload ne ralentit pas le site. Les photos d'un
+même envoi sont traitées en parallèle.
+
+Les photos sont envoyées en `multipart/form-data` (binaire), pas en base64 dans
+du JSON : 33 % d'octets en moins et aucun décodage base64.
+
+### Nommage et rangement
+
+- **Nom unique** : nom du fichier d'origine passé par `slugify`, suivi de 8
+  caractères aléatoires (`IMG_2034.JPG` → `img-2034-k3x9a2bq.webp`). Le
+  fichier est créé en exclusif (`O_EXCL`) : en cas de collision, on retire
+  un autre suffixe. Un nom n'est jamais réutilisé.
+- **Rangement sur 3 niveaux de dossiers, 99 entrées au plus par dossier**,
+  pour **tous** les fichiers (photos de produits, de catégories, et plus tard
+  d'autres types), sans aucun lien avec les données métier :
+
+  ```
+  media/files/dir_1/dir_1/dir_1/   ← 99 fichiers
+  media/files/dir_1/dir_1/dir_2/   ← puis les 99 suivants… jusqu'à dir_1/dir_1/dir_99
+  media/files/dir_1/dir_2/dir_1/   ← dir_1/dir_1 contient 99 dossiers : on passe à dir_1/dir_2
+  media/files/dir_1/dir_99/dir_99/
+  media/files/dir_2/dir_1/dir_1/   ← dossiers racines sans limite
+  ```
+
+  99³ = **970 299 fichiers par dossier racine** (96 millions pour 99
+  racines). Aucun gros dossier : `ls`, sauvegardes, `rsync`… restent
+  rapides. À l'affichage, la profondeur ne coûte rien : quelques recherches
+  de nom dans le cache de répertoires du noyau, en mémoire.
+- **Un compteur global**, `media/files/.sequence`, donne le rang `n` du
+  prochain fichier ; son dossier se **calcule** (`dir_{n/99³+1}/
+  dir_{(n/99²)%99+1}/dir_{(n/99)%99+1}`) : aucun dossier n'est jamais
+  listé. Si le compteur est perdu, il est reconstitué une fois à partir des
+  derniers dossiers existants.
+- **Sûr en parallèle, y compris entre processus** (API + import automatisé
+  lancés en même temps) : lecture et écriture du compteur et création du
+  fichier se font sous un **verrou de fichier** (`flock`) sur `.sequence`.
+  Le verrou ne dure que quelques appels système. Testé : 130 envois
+  simultanés sur les 261 fichiers des fixtures → `dir_1/dir_1/dir_3`
+  complété à 99, puis 94 dans `dir_1/dir_1/dir_4`, aucun dossier au-delà
+  de 99.
+- **Positions sans trou ni doublon**, même avec des ajouts et suppressions
+  simultanés sur un même produit : chaque modification des photos d'un
+  produit verrouille d'abord la ligne du produit (`UPDATE products`), puis
+  relit les positions dans une **requête séparée** (en READ COMMITTED, elle
+  voit alors ce que la transaction attendue vient de valider).
+- Le chemin est fixé à l'upload et enregistré dans `pictures.file` (comme
+  Vich). Il ne dépend d'aucune donnée métier : un fichier n'est **jamais
+  déplacé**, son URL reste valable (et en cache navigateur) pour toujours.
+- Supprimer une photo (ou son produit, ou sa catégorie) supprime le fichier et
+  ses vignettes. Le compteur ne fait qu'avancer : une place libérée n'est
+  pas réutilisée (sans incidence vu la capacité).
+
+### Filtres (≈ LiipImagine)
+
+Un filtre = un nom + un format, déclarés dans `src/pictures/presets.rs` :
+
+| Filtre | Format | Usage |
+| --- | --- | --- |
+| `product_card` | 250 × 250 | Photo d'un produit sur sa card (listes de produits), vignettes de l'admin |
+
+- URL : `/media/cache/{filtre}/{file}` → fichier
+  `media/cache/{filtre}/{file}` : une **arborescence à part**, calquée sur
+  celle des originaux (`media/files/{file}`), sans compteur (le chemin se
+  déduit de l'original). Les vignettes ne comptent donc pas dans les 99
+  entrées par dossier, et `media/cache/` peut être supprimé entièrement (il
+  se régénère) ou exclu des sauvegardes.
+- **Généré à l'upload** pour les photos de produits (depuis l'image déjà
+  redimensionnée en mémoire, avant compression : meilleure qualité).
+- **Sinon, généré à la première demande**, puis servi en statique (comme
+  Liip) : utile après l'ajout d'un nouveau filtre ou si le cache est vidé.
+  Écriture atomique (fichier temporaire + `rename`) : deux demandes
+  simultanées ne produisent jamais de fichier tronqué.
+- Ajouter un filtre : une ligne dans `presets.rs`, rien d'autre.
+
+### Service des fichiers
+
+- `GET /media/*` : `ServeDir` (tower-http), lecture asynchrone, `ETag` /
+  `Last-Modified`, réponses `304`. Uniquement les `.webp` (ni le compteur
+  `.sequence`, ni les fichiers temporaires ; à élargir à une liste
+  d'extensions avec les futurs types de fichiers) ; chemins vérifiés (pas
+  de `..`, de fichier caché, d'encodage `%`).
+- **`Cache-Control: public, max-age=31536000, immutable`** : un fichier n'est
+  jamais modifié (une nouvelle photo = un nouveau nom), le navigateur ne
+  redemande jamais une photo déjà chargée.
+- En production, mettre nginx (ou un CDN) devant : il sert `media/`
+  directement et ne passe la main à l'API que pour une vignette pas encore
+  générée :
+
+  ```nginx
+  location /media/ {
+      root /chemin/vers/le/projet;      # contient media/ (le même dossier que celui monté dans l'api)
+      try_files $uri @api;              # vignette absente → l'API la génère
+      expires max;
+  }
+  ```
+
+### Import automatisé
+
+Le pipeline ne dépend pas de HTTP : `Media::store` prend une `Upload`
+(octets ou image déjà décodée, nom d'origine, format, filtres à
+préparer) et renvoie le chemin et la taille du fichier. Il reste à insérer
+la ligne `pictures` (voir `src/pictures/repository.rs`). Les fixtures l'utilisent déjà pour générer
+leurs photos (`src/bin/fixtures.rs`) ; un futur import (CSV, flux
+fournisseur…) fera de même, en parallèle de l'API sans risque grâce au
+verrou de fichier.
 
 ## Authentification
 
@@ -440,11 +656,19 @@ viendront avec le checkout.
 ```bash
 icargo run --bin fixtures                       # 31 catégories, 500 produits
 icargo run --bin fixtures -- --products 200000  # gros volume, pour tester les perfs
+icargo run --bin fixtures -- --product-pictures 500  # photos pour les 500 premiers produits (100 par défaut)
+icargo test --workspace                         # tests (dont ceux de crates/media)
 ```
 
 - ⚠️ **Vide les tables du catalogue** (`categories`, `products`,
-  `product_categories`) avant de les remplir. Les commandes ne sont pas
-  touchées.
+  `product_categories`, `pictures`) **et le dossier des photos**
+  (`/app/media`) avant de les remplir. Les commandes ne sont pas touchées.
+- **Photos générées** (dégradés de couleur) et passées par le même pipeline
+  que les uploads : petite et grande photo pour chaque catégorie, 1 à 3
+  photos pour les 100 premiers produits (`--product-pictures 500` pour en
+  mettre à plus de produits). Les autres produits restent sans photo, pour
+  tester l'affichage par défaut. 261 photos traitées en ~3 s (en parallèle
+  sur tous les cœurs).
 - Crée l'utilisateur **admin** `contact@kdo-shop.fr` / `password`
   (`ROLE_ADMIN`). S'il existe déjà, son mot de passe et ses rôles sont remis
   à ces valeurs. Les autres users ne sont pas touchés.
@@ -491,6 +715,23 @@ icargo run --bin fixtures -- --products 200000  # gros volume, pour tester les p
 - Un slug inconnu affiche la page « introuvable » avec `noindex`, mais un
   statut HTTP 200 : le statut est déjà envoyé quand le contenu arrive en
   streaming. C'est le prix de la coquille instantanée.
+
+### Photos
+
+- **`<img>` simple, pas `next/image`** : les photos sont déjà à la bonne
+  taille, en WebP et sous 100 Ko. L'optimiseur de Next referait ce travail
+  à chaque nouvelle photo, sur le serveur Next, pour rien.
+- URLs construites par `src/lib/media.ts` (`pictureUrl(file, filtre?)`), à
+  partir de `NEXT_PUBLIC_API_URL` : le navigateur charge les photos
+  **directement depuis l'API** (ou nginx/CDN en production).
+- **Card produit** : filtre `product_card` (250 × 250, ~10 Ko) et non la photo
+  de 1200 px. `loading="lazy"` sur les cards, `width`/`height` toujours
+  renseignés (aucun décalage de mise en page).
+- **Fiche produit** : photos dans l'ordre des positions, la première en
+  `fetchPriority="high"` (c'est l'élément principal de la page).
+- **Page catégorie** : grande photo en haut (`fetchPriority="high"`),
+  sous-catégories en cards avec leur petite photo.
+- Sans photo : un simple fond neutre, aucune image par défaut à télécharger.
 
 ### Appels à l'API
 
@@ -593,6 +834,13 @@ mobile), création par une fenêtre (désignation seule) puis édition.
   Remise vide = pas de remise, date de fin vide = remise sans fin.
 - **Catégories d'un produit** : l'arbre en cases à cocher. On coche la
   catégorie la plus précise, l'API ajoute les catégories parentes.
+- **Photos** (champs repris de cbdsiv) : `PictureField` pour une photo seule
+  (petite et grande photo d'une catégorie : clic pour remplacer, corbeille
+  pour supprimer) et `MultiPictureField` pour les photos d'un produit (ajout
+  de plusieurs fichiers d'un coup, clic sur une photo pour en faire la photo
+  principale, flèches pour changer l'ordre, corbeille). Aperçu local pendant
+  l'envoi. Le fichier d'origine est envoyé tel quel : tout le traitement est
+  fait par l'API.
 - **Mise à jour du site public** : après chaque modification réussie, l'admin
   appelle la server action `revalidateCatalog` (`lib/admin/revalidate.ts`),
   qui invalide les tags `products` et/ou `categories` du cache Next
@@ -655,11 +903,11 @@ front/application/src/
 │   ├── Header.tsx             # Server Component : lit l'arbre en cache
 │   ├── SiteShell.tsx          # Cadre des pages du site (header + main)
 │   ├── menu/                  # DesktopMenu, MobileMenu, CategoryLevel (client)
-│   ├── catalog/               # ProductCardItem, PriceTag, LoadMoreProducts
+│   ├── catalog/               # ProductCardItem, PictureImage, PriceTag, LoadMoreProducts
 │   └── admin/                 # TOUT le front de l'admin
 │       ├── admin.css          # Tailwind + thème shadcn, admin uniquement
 │       ├── ui/                # Composants shadcn
-│       ├── common/            # FormField(WithValidation), ConfirmationDialog, fil d'Ariane…
+│       ├── common/            # FormField(WithValidation), PictureField, MultiPictureField, ConfirmationDialog…
 │       ├── layout/            # Sidebar, header mobile, drawer, menu utilisateur
 │       ├── resource-list/     # Liste en cards : recherche, pagination, actions
 │       ├── login/  dashboard/  products/  categories/
@@ -670,6 +918,7 @@ front/application/src/
     ├── catalog.ts             # Lectures du catalogue en 'use cache' (tags products / categories)
     ├── query-client.tsx       # QueryProvider (TanStack, singleton)
     ├── routes.ts              # Construction des URLs
+    ├── media.ts               # URLs des photos (pictureUrl(file, filtre?))
     ├── format.ts              # Formatage des prix
     └── admin/                 # Admin : token/cookie, session (serveur), adminRequest,
                                #   revalidation, requêtes TanStack, types, hooks, cn()
@@ -699,19 +948,22 @@ Ces règles comptent bien plus que le choix des bibliothèques :
    passent par `UNNEST`.
 9. **Pas de jointure inutile** : les relations OneToOne qui ne vivent pas
    seules sont intégrées à la ligne parente.
+10. **Photos** : WebP ≤ 100 Ko au format exact d'affichage, vignettes
+    préparées à l'upload, cache navigateur d'un an (`immutable`), traitement
+    CPU hors des threads de l'API.
 
 Côté front :
 
-10. **Server Components + `'use cache'`** pour tout ce qui s'affiche au premier
+11. **Server Components + `'use cache'`** pour tout ce qui s'affiche au premier
     rendu. Les appels client (TanStack Query) sont réservés aux interactions.
-11. **Le moins de JS possible côté client** : `"use client"` uniquement sur les
+12. **Le moins de JS possible côté client** : `"use client"` uniquement sur les
     feuilles interactives. Les providers ne sont posés que là où on en a besoin.
     Aucune librairie UI ou d'icônes.
-12. **Lire `params` dans un `<Suspense>`** et précharger les liens importants
+13. **Lire `params` dans un `<Suspense>`** et précharger les liens importants
     (`prefetch={true}`).
-13. **État partagé sans re-rendu global** (jotai), jamais de Context pour un
+14. **État partagé sans re-rendu global** (jotai), jamais de Context pour un
     état qui change souvent.
-14. **L'admin ne doit rien coûter au site public** : code et CSS de l'admin
+15. **L'admin ne doit rien coûter au site public** : code et CSS de l'admin
     isolés (voir [Admin](#admin-kfp-admin)), garde-fou ESLint. Les
     compromis de confort (pagination numérotée avec total, shadcn) sont
     acceptés **uniquement** dans l'admin.
@@ -766,3 +1018,19 @@ Côté front :
 - **Liens produit ↔ catégorie hérités** (`inherited`) recalculés par l'API.
 - **Revalidation du cache du site** par server action après chaque
   modification dans l'admin (`expire: 0` : jamais de prix périmé servi).
+- **Photos sans bundle externe** : crate `crates/media` (générique, ≈ Vich + Liip),
+  libwebp pour l'encodage, `fast_image_resize` pour le redimensionnement.
+  Tout le traitement côté API (y compris pour les imports), WebP ≤ 100 Ko.
+- **Rangement des fichiers sur 3 niveaux de 99 entrées** (`dir_1/dir_1/dir_1/`…),
+  indépendant du métier (un fichier n'est jamais déplacé), compteur global
+  sous verrou de fichier (sûr entre l'API et un import lancé en parallèle).
+  Remplace un premier rangement par chemin de catégorie, abandonné : il
+  aurait fallu déplacer les fichiers à chaque changement de catégorie.
+- **Vignettes `product_card` générées à l'upload**, et à la demande si
+  absentes. Photos servies avec un cache d'un an (`immutable`).
+- **Clippy** dans l'image de dev de l'API (`iclippy`) : zéro avertissement.
+- **Fichiers uploadés dans `media/` à la racine**, hors du code, montés dans
+  le conteneur de l'api (bind mount) : même fonctionnement en dev et en
+  prod, où ils survivent aux déploiements.
+- **Code de l'API dans une lib** (`src/lib.rs`) : les binaires (fixtures,
+  imports) réutilisent le même code que le serveur.

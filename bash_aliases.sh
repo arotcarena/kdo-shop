@@ -14,3 +14,8 @@ alias iapilogs="docker compose exec api tail -f /tmp/api.log"
 alias icargo="docker compose exec api cargo"
 
 alias ipnpm="docker compose exec front pnpm"
+
+# Clippy (linter Rust) sur toute l'API : crates internes (crates/*) et tests compris
+alias iclippy="docker compose exec api cargo clippy --workspace --all-targets"
+
+alias ilint="ipnpm lint"

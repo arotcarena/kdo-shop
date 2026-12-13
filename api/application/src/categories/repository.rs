@@ -4,7 +4,10 @@ use sqlx::{PgConnection, PgPool, Postgres, QueryBuilder};
 use uuid::Uuid;
 
 use super::model::{AdminCategory, AdminCategoryListItem, Category, CategoryMenuItem, CategoryPatch};
-use crate::{products::repository::rebuild_inherited_links, show_content_columns, validation::slugify};
+use crate::{
+    admin_picture_json, picture_json, products::repository::rebuild_inherited_links, show_content_columns,
+    validation::slugify,
+};
 
 /// Toutes les catégories, à plat, pour le menu.
 /// Pas de pagination ici : le menu a besoin de l'arbre complet, et le nombre
@@ -23,7 +26,8 @@ pub async fn list_for_menu(db: &PgPool) -> sqlx::Result<Vec<CategoryMenuItem>> {
 /// Une catégorie par son slug, avec son parent et ses enfants directs,
 /// en UNE seule requête :
 /// - le parent par sous-requête sur la clé primaire ;
-/// - les enfants agrégés en JSON (`json_agg`) via l'index sur parent_id.
+/// - les enfants agrégés en JSON (`json_agg`) via l'index sur parent_id ;
+/// - les photos (la sienne et celles des enfants) par clé primaire.
 pub async fn find_by_slug(db: &PgPool, slug: &str) -> sqlx::Result<Option<Category>> {
     sqlx::query_as::<_, Category>(concat!(
         "SELECT c.id, ",
@@ -33,11 +37,22 @@ pub async fn find_by_slug(db: &PgPool, slug: &str) -> sqlx::Result<Option<Catego
              FROM categories p
              WHERE p.id = c.parent_id) AS parent,
             (SELECT coalesce(
-                        json_agg(json_build_object('slug', ch.slug, 'designation', ch.designation)
+                        json_agg(json_build_object(
+                                     'slug', ch.slug,
+                                     'designation', ch.designation,
+                                     'smallPicture', (SELECT ",
+        picture_json!("pi"),
+        " FROM pictures pi WHERE pi.id = ch.small_picture_id))
                                  ORDER BY ch.designation),
                         '[]'::json)
              FROM categories ch
-             WHERE ch.parent_id = c.id) AS children
+             WHERE ch.parent_id = c.id) AS children,
+            (SELECT ",
+        picture_json!("pi"),
+        " FROM pictures pi WHERE pi.id = c.small_picture_id) AS small_picture,
+            (SELECT ",
+        picture_json!("pi"),
+        " FROM pictures pi WHERE pi.id = c.large_picture_id) AS large_picture
          FROM categories c
          WHERE c.slug = $1"
     ))
@@ -88,7 +103,14 @@ pub async fn admin_find_by_id(conn: &mut PgConnection, id: Uuid) -> sqlx::Result
     sqlx::query_as::<_, AdminCategory>(concat!(
         "SELECT c.id, c.parent_id, ",
         show_content_columns!("c"),
-        " FROM categories c WHERE c.id = $1"
+        ",
+            (SELECT ",
+        admin_picture_json!("pi"),
+        " FROM pictures pi WHERE pi.id = c.small_picture_id) AS small_picture,
+            (SELECT ",
+        admin_picture_json!("pi"),
+        " FROM pictures pi WHERE pi.id = c.large_picture_id) AS large_picture
+         FROM categories c WHERE c.id = $1"
     ))
     .bind(id)
     .fetch_optional(conn)
@@ -122,6 +144,9 @@ pub async fn admin_create(db: &PgPool, designation: &str, parent_id: Option<Uuid
     Err(sqlx::Error::RowNotFound)
 }
 
+// Pas de Box sur `Updated` (suggestion de Clippy) : la valeur n'est renvoyée
+// qu'une fois, copier 400 octets coûte moins qu'une allocation sur le tas.
+#[allow(clippy::large_enum_variant)]
 pub enum UpdateOutcome {
     Updated(AdminCategory),
     NotFound,
@@ -197,19 +222,29 @@ pub async fn admin_update(db: &PgPool, id: Uuid, patch: &CategoryPatch) -> sqlx:
 /// Supprime une catégorie. Une catégorie qui a des sous-catégories ne peut pas
 /// être supprimée (ON DELETE RESTRICT → erreur 23001, à traiter par l'appelant).
 /// Les produits qui y étaient liés directement perdent ce lien, et leurs liens
-/// hérités sont recalculés. false si la catégorie n'existait pas.
-pub async fn admin_delete(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+/// hérités sont recalculés. Ses photos sont supprimées : renvoie leurs
+/// fichiers, à supprimer du disque (None si la catégorie n'existait pas).
+pub async fn admin_delete(db: &PgPool, id: Uuid) -> sqlx::Result<Option<Vec<String>>> {
     let mut tx = db.begin().await?;
     let product_ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT product_id FROM product_categories WHERE category_id = $1 AND NOT inherited")
             .bind(id)
             .fetch_all(&mut *tx)
             .await?;
-    let deleted = sqlx::query("DELETE FROM categories WHERE id = $1").bind(id).execute(&mut *tx).await?;
-    if deleted.rows_affected() == 0 {
-        return Ok(false);
-    }
+    let picture_ids: Option<(Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as("DELETE FROM categories WHERE id = $1 RETURNING small_picture_id, large_picture_id")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((small, large)) = picture_ids else {
+        return Ok(None);
+    };
+    let picture_ids: Vec<Uuid> = small.into_iter().chain(large).collect();
+    let files: Vec<String> = sqlx::query_scalar("DELETE FROM pictures WHERE id = ANY($1) RETURNING file")
+        .bind(&picture_ids)
+        .fetch_all(&mut *tx)
+        .await?;
     rebuild_inherited_links(&mut tx, &product_ids).await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(files))
 }

@@ -3,7 +3,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use uuid::Uuid;
 
-use crate::{categories::model::CategoryLink, show_content::ShowContent, validation::nullable};
+use crate::{
+    categories::model::CategoryLink,
+    pictures::model::{AdminPicture, PictureRef},
+    show_content::ShowContent,
+    validation::nullable,
+};
 
 /// Prix d'un produit, en centimes.
 /// Stocké dans les colonnes `price_*` de la table products (pas de table à
@@ -33,6 +38,8 @@ pub struct ProductCard {
     pub short_description: String,
     #[sqlx(flatten)]
     pub price: Price,
+    /// Photo en position 1 (null si le produit n'en a pas)
+    pub picture: Option<Json<PictureRef>>,
 }
 
 /// Page product_show : contenu complet, prix et catégories.
@@ -47,6 +54,8 @@ pub struct Product {
     pub price: Price,
     /// ManyToMany categories, triées par désignation
     pub categories: Json<Vec<CategoryLink>>,
+    /// Photos, triées par position
+    pub pictures: Json<Vec<PictureRef>>,
 }
 
 // --- Admin --------------------------------------------------------------------
@@ -61,6 +70,8 @@ pub struct AdminProductListItem {
     pub designation: String,
     #[sqlx(flatten)]
     pub price: Price,
+    /// Photo en position 1, pour la vignette
+    pub picture: Option<Json<PictureRef>>,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -77,6 +88,8 @@ pub struct AdminProduct {
     /// Catégories choisies dans l'admin (liens directs uniquement, pas les
     /// ancêtres ajoutés automatiquement)
     pub category_ids: Vec<Uuid>,
+    /// Photos, triées par position
+    pub pictures: Json<Vec<AdminPicture>>,
 }
 
 /// POST /admin/products : on crée avec la seule désignation, le reste se
