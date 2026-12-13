@@ -21,3 +21,4 @@ alias iclippy="docker compose exec api cargo clippy --workspace --all-targets"
 alias ilint="ipnpm lint"
 
 ici
+test
