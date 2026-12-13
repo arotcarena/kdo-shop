@@ -1243,22 +1243,43 @@ Settings → Secrets and variables → Actions :
 | `SERVER_HOST` | Secret | Adresse (IP ou nom) du serveur |
 | `SERVER_USER` | Secret | Utilisateur SSH, membre du groupe `docker` |
 | `SERVER_PROJECT_DIR` | Secret | Dossier du projet sur le serveur (contient `compose.yaml` et `.env`) |
-| `PUBLIC_API_URL` | **Variable** (onglet *Variables*) | URL publique de l'API, sans `/` final (ex. `https://api.kdo-shop.fr`). Pas secrète : elle est dans le JS du site |
+| `PUBLIC_API_URL` | **Variable** (onglet *Variables*) | URL publique de l'API : le domaine du site suivi de `/api`, sans `/` final (ex. `https://kdo-shop.fr/api`). Pas secrète : elle est dans le JS du site |
 
 Le push sur `ghcr.io` utilise le `GITHUB_TOKEN` du workflow : rien à créer.
 
 ### Sur le serveur
 
-Comme pour notaire-martin, le `compose.yaml` et le `.env` du serveur ne
-sont **pas versionnés** : ils sont créés à la main dans
-`SERVER_PROJECT_DIR`. Le workflow attend des services nommés **`api`** et
-**`front`**. Forme attendue :
+Le serveur a un **Traefik principal**, partagé par tous les sites : il reçoit
+le trafic HTTPS et le distribue selon les labels Docker des conteneurs (même
+fonctionnement que notaire-martin). kdo-shop n'a **pas de proxy à lui**
+(pas d'Apache ni de nginx) : les labels sont posés directement sur `api` et
+`front`, Traefik route selon le chemin.
+
+| URL | Service | Router Traefik |
+| --- | --- | --- |
+| `https://${DOMAIN}/api/…` | `api` (port 8080), préfixe `/api` retiré : `/api/categories` → `/categories` | `kdo-shop-api` (priorité haute) |
+| `https://${DOMAIN}/…` (tout le reste) | `front` (port 3000) | `kdo-shop-front` |
+
+- **Un intermédiaire de moins** à chaque requête (Traefik → application,
+  au lieu de Traefik → proxy du site → application), une image de moins à
+  construire et à faire tourner.
+- **Un seul domaine** : le navigateur appelle l'API sur la même origine que
+  le site, donc sans requête préalable CORS (`OPTIONS`) avant les appels de
+  l'admin.
+- **Photos** : `https://${DOMAIN}/api/media/…`, servies par l'API (Traefik
+  ne sert pas de fichiers). Si un jour cela devient un goulot
+  d'étranglement : un petit conteneur nginx dédié à `/api/media`, avec ses
+  propres labels, sans rien changer d'autre.
+
+Le `compose.yaml` et le `.env` du serveur ne sont **pas versionnés** : ils
+sont créés à la main dans `SERVER_PROJECT_DIR`. Le workflow attend des
+services nommés **`api`** et **`front`**.
 
 ```yaml
 services:
   api:
-    image: ghcr.io/arotcarena/kdo-shop-api:latest
-    restart: unless-stopped
+    image: ghcr.io/arotcarena/kdo-shop-api:${DATE_TAG:-latest}
+    restart: always
     env_file: .env
     depends_on:
       database:
@@ -1266,22 +1287,46 @@ services:
     volumes:
       # Photos : hors des conteneurs, survivent aux déploiements (à sauvegarder, sauf cache/)
       - ./media:/app/media
-    # Publication sur l'hôte à adapter au reverse-proxy (HTTPS)
-    ports:
-      - "127.0.0.1:8080:8080"
+    labels:
+      - traefik.enable=true
+      # Deux réseaux : Traefik doit passer par le sien
+      - traefik.docker.network=proxy-net
+      - traefik.http.routers.kdo-shop-api.rule=Host(`${DOMAIN}`) && PathPrefix(`/api`)
+      # Explicite : passe toujours avant le router du front
+      - traefik.http.routers.kdo-shop-api.priority=100
+      - traefik.http.routers.kdo-shop-api.entrypoints=websecure
+      - traefik.http.routers.kdo-shop-api.tls=true
+      - traefik.http.routers.kdo-shop-api.tls.certresolver=le
+      - traefik.http.routers.kdo-shop-api.middlewares=kdo-shop-api-strip
+      - traefik.http.middlewares.kdo-shop-api-strip.stripprefix.prefixes=/api
+      - traefik.http.services.kdo-shop-api.loadbalancer.server.port=8080
+    networks:
+      - proxy-net
+      - default
 
   front:
-    image: ghcr.io/arotcarena/kdo-shop-front:latest
-    restart: unless-stopped
+    image: ghcr.io/arotcarena/kdo-shop-front:${DATE_TAG:-latest}
+    restart: always
     env_file: .env
     depends_on:
       - api
-    ports:
-      - "127.0.0.1:3000:3000"
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=proxy-net
+      - traefik.http.routers.kdo-shop-front.rule=Host(`${DOMAIN}`)
+      - traefik.http.routers.kdo-shop-front.priority=1
+      - traefik.http.routers.kdo-shop-front.entrypoints=websecure
+      - traefik.http.routers.kdo-shop-front.tls=true
+      - traefik.http.routers.kdo-shop-front.tls.certresolver=le
+      - traefik.http.services.kdo-shop-front.loadbalancer.server.port=3000
+    networks:
+      - proxy-net
+      - default
 
+  # Uniquement sur le réseau interne : jamais exposée
   database:
     image: postgres:18
-    restart: unless-stopped
+    restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -1296,16 +1341,38 @@ services:
 
 volumes:
   database-data:
+
+networks:
+  proxy-net:
+    external: true
+  default:
 ```
 
-`.env` du serveur : `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`,
-`DATABASE_URL` (`postgres://…@database:5432/…`), `JWT_SECRET` (secret de
-prod, `openssl rand -hex 32`), `CORS_ORIGINS` (URL publique du site),
-`RUST_LOG=info`, `API_URL=http://api:8080`, `NEXT_PUBLIC_API_URL` (même
-valeur que `PUBLIC_API_URL`).
+`.env` du serveur (lu par Compose pour `${DOMAIN}`… et passé aux conteneurs
+par `env_file`) :
+
+```dotenv
+DOMAIN=kdo-shop.fr
+
+POSTGRES_USER=kdo
+POSTGRES_PASSWORD=...            # openssl rand -hex 24 (aucun caractère spécial d'URL)
+POSTGRES_DB=kdo
+DATABASE_URL=postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB}
+
+JWT_SECRET=...                   # openssl rand -hex 32 (jamais celui du dev)
+CORS_ORIGINS=https://kdo-shop.fr
+RUST_LOG=info
+
+# Front : l'API vue du serveur Next (réseau interne) et du navigateur
+API_URL=http://api:8080
+NEXT_PUBLIC_API_URL=https://kdo-shop.fr/api   # = PUBLIC_API_URL de GitHub
+```
 
 - Le dossier `./media` doit être accessible en écriture à l'UID **1000**
-  (utilisateur du conteneur de l'API) : `sudo chown -R 1000:1000 media`.
+  (utilisateur du conteneur de l'API) : `mkdir -p media && sudo chown -R 1000:1000 media`.
+- **Revenir à une version précédente** : `DATE_TAG=20261213-1830 docker
+  compose up -d api front` (tags visibles dans les paquets du dépôt GitHub,
+  les 5 dernières versions sont gardées).
 - Si les paquets `ghcr.io` sont privés, le serveur doit être connecté au
   registre une fois : `docker login ghcr.io` (utilisateur GitHub + token
   avec le droit `read:packages`).
@@ -1440,3 +1507,6 @@ Côté front :
   données) ; premier déploiement explicite (`first_deploy`, API temporaire
   sur base vide) plutôt que détecté, pour qu'une panne de l'API ne déploie
   jamais un site vide.
+- **Pas de proxy propre au site en prod** : labels Traefik directement sur
+  `api` (`/api`, préfixe retiré) et `front` (le reste), sur un seul domaine.
+  Un intermédiaire de moins, pas de CORS préalable, une image de moins.
