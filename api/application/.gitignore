@@ -1,3 +1,5 @@
 /target
 # Point de montage de ./media (dossier racine du projet), créé par Docker
 /media
+# Rapports de couverture (make coverage-api)
+/coverage

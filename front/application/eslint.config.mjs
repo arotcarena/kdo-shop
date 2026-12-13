@@ -41,6 +41,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Rapports de couverture générés (make coverage-front)
+    "coverage/**",
   ]),
 ]);
 

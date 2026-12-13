@@ -1,0 +1,11 @@
+{
+  "name": "kdo-shop-e2e",
+  "private": true,
+  "description": "Tests E2E (Playwright) : navigateur → front → API → base. Lancés par `make test-e2e`.",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

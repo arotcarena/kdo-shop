@@ -25,6 +25,11 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.29.3", features = ["serde", "v7"] }
 
+# Tests d'intégration (tests/api) : appel du routeur en mémoire, sans serveur HTTP
+[dev-dependencies]
+http-body-util = "0.1.3"
+tower = { version = "0.5.2", features = ["util"] }
+
 # Build de production : optimisations maximales (compilation plus lente,
 # binaire plus rapide). `cargo build --release`.
 [profile.release]

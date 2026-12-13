@@ -1,0 +1,127 @@
+# Environnement de TEST, indépendant de l'environnement de dev (compose.yaml) :
+# projet Docker séparé, base séparée, fichiers séparés. Versionné (CI).
+#
+# Toujours piloté par le Makefile (make test-…), qui fournit USER_UID/USER_GID.
+# Les variables sont dans .env.test (versionné, aucune valeur secrète).
+#
+# Réutilise les volumes de cache du dev (compilation Rust, crates, store pnpm) :
+# aucune recompilation inutile. Le Makefile les crée s'ils n'existent pas (CI).
+name: kdo-shop-test
+
+x-api: &api
+  build:
+    context: ./api
+    args:
+      USER_UID: ${USER_UID:-1000}
+      USER_GID: ${USER_GID:-1000}
+  image: kdo-shop-api
+  env_file: .env.test
+  init: true
+  volumes:
+    - ./api/application:/app
+    - api-target:/cargo-target
+    - api-cargo-registry:/usr/local/cargo/registry
+  # Fichiers uploadés : en mémoire, effacés à l'arrêt (config::MEDIA_DIR)
+  tmpfs:
+    - /app/media:uid=${USER_UID:-1000},gid=${USER_GID:-1000}
+  depends_on:
+    database-test:
+      condition: service_healthy
+
+x-api-healthcheck: &api-healthcheck
+  # Pas de curl dans l'image : requête HTTP en bash
+  test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+  interval: 2s
+  timeout: 3s
+
+services:
+  # PostgreSQL en mémoire (tmpfs) et sans écriture garantie sur disque :
+  # beaucoup plus rapide, sans importance pour des données jetables
+  database-test:
+    image: postgres:18
+    env_file: .env.test
+    tmpfs:
+      - /var/lib/postgresql
+    command: >
+      postgres -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+      -c max_connections=300
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # API de test (build debug), pour les tests E2E. Sert aussi de conteneur
+  # pour cargo test (make test-api-…, via `run --rm`).
+  api-test:
+    <<: *api
+    command: cargo run --bin api
+    healthcheck:
+      <<: *api-healthcheck
+      # Compilation comprise au premier lancement
+      start_period: 600s
+
+  # API en build release (LTO), pour les tests de performance uniquement :
+  # catalogue de 20 000 produits, régénéré à chaque lancement
+  api-perf:
+    <<: *api
+    command: sh -c "cargo run --bin fixtures -- --products 20000 --product-pictures 200 && exec cargo run --release --bin api"
+    healthcheck:
+      <<: *api-healthcheck
+      start_period: 900s
+
+  # Front de test (next dev), relié à api-test. Son dossier .next est en
+  # mémoire : aucun conflit avec le serveur de dev, aucun cache périmé.
+  front-test:
+    build:
+      context: ./front
+      args:
+        USER_UID: ${USER_UID:-1000}
+        USER_GID: ${USER_GID:-1000}
+    image: kdo-shop-front
+    env_file: .env.test
+    init: true
+    volumes:
+      - ./front/application:/app
+      - front-pnpm-store:/home/node/.local/share/pnpm/store
+    tmpfs:
+      - /app/.next:uid=${USER_UID:-1000},gid=${USER_GID:-1000},exec
+    command: pnpm dev
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 60s
+      start_period: 120s
+
+  # Navigateurs Playwright. Partage le réseau de front-test : le navigateur
+  # ouvre http://localhost:3000, la seule origine acceptée par `next dev`.
+  e2e:
+    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    env_file: .env.test
+    user: "${USER_UID:-1000}:${USER_GID:-1000}"
+    init: true
+    ipc: host
+    network_mode: service:front-test
+    working_dir: /e2e
+    volumes:
+      - ./e2e:/e2e
+
+  # Tests de charge
+  k6:
+    image: grafana/k6:1.8.3
+    user: "${USER_UID:-1000}:${USER_GID:-1000}"
+    working_dir: /perf
+    volumes:
+      - ./perf:/perf
+
+volumes:
+  # Caches partagés avec l'environnement de dev (compose.yaml, projet kdo-shop)
+  api-target:
+    name: kdo-shop_api-target
+    external: true
+  api-cargo-registry:
+    name: kdo-shop_api-cargo-registry
+    external: true
+  front-pnpm-store:
+    name: kdo-shop_front-pnpm-store
+    external: true

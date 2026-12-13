@@ -2,3 +2,6 @@
 compose.yaml
 .vscode/
 /media
+
+# Résultats des tests de charge
+/perf/results

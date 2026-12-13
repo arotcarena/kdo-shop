@@ -63,8 +63,14 @@ listings, et pour les pages show un affichage brut des champs.
 ```
 rust-shop/
 ├── compose.yaml        # Les services Docker de dev (api, database, front)
+├── compose.test.yaml   # L'environnement de TEST (base, api, front, Playwright, k6), versionné
+├── .env.test           # Variables de l'environnement de test, versionné (aucun secret)
+├── Makefile            # Point d'entrée des tests : `make help`
+├── CLAUDE.md           # Instructions permanentes des agents IA (dont les règles de tests)
 ├── .env                # TOUTES les variables d'environnement (UID/GID, Postgres, RUST_LOG, CORS, URLs de l'API…), non versionné
 ├── bash_aliases.sh     # Raccourcis pour lancer les commandes dans les conteneurs
+├── e2e/                # Tests E2E (Playwright) : toute l'application, depuis un navigateur
+├── perf/               # Tests de charge (k6)
 ├── media/              # Fichiers uploadés (photos…) et vignettes, monté dans /app/media de l'api, non versionné
 ├── api/
 │   ├── Dockerfile      # Image de dev Rust
@@ -174,6 +180,7 @@ iapi                     # relance l'API (après une modification du code Rust)
 iapilogs                 # suit les logs de l'API lancée en arrière-plan
 icargo <cmd>             # cargo dans le conteneur api   (ex : icargo run --bin fixtures)
 iclippy                  # Clippy (linter Rust) sur toute l'API, tests compris
+make help                # Les commandes de tests (voir Tests)
 ipnpm <cmd>              # pnpm dans le conteneur front  (ex : ipnpm dev)
 ```
 
@@ -657,7 +664,6 @@ viendront avec le checkout.
 icargo run --bin fixtures                       # 31 catégories, 500 produits
 icargo run --bin fixtures -- --products 200000  # gros volume, pour tester les perfs
 icargo run --bin fixtures -- --product-pictures 500  # photos pour les 500 premiers produits (100 par défaut)
-icargo test --workspace                         # tests (dont ceux de crates/media)
 ```
 
 - ⚠️ **Vide les tables du catalogue** (`categories`, `products`,
@@ -924,6 +930,189 @@ front/application/src/
                                #   revalidation, requêtes TanStack, types, hooks, cn()
 ```
 
+## Tests
+
+### Stack
+
+| Suite | Outil | Ce qui est testé |
+| --- | --- | --- |
+| API, unitaire | `cargo test --lib` | Logique pure, dans le fichier testé (`#[cfg(test)] mod tests`). Aucune base |
+| API, intégration et fonctionnel | `#[sqlx::test]` + tower `oneshot` | L'API complète (`api::app::router`) appelée **en mémoire** (aucun serveur HTTP), sur une **vraie base PostgreSQL** créée pour chaque test |
+| Front, unitaire | Vitest (projet `unit`, environnement Node) | Fonctions pures (`*.test.ts`) |
+| Front, composants | Vitest (projet `components`, jsdom) + Testing Library | Composants client (`*.test.tsx`), par ce que voit et fait l'utilisateur |
+| E2E | Playwright (Chromium) | Navigateur → Next (SSR) → API → PostgreSQL → fichiers |
+| Charge | k6 | L'API en build release, avec des seuils qui échouent en cas de régression |
+
+Les Server Components async de Next ne sont pas testables avec Vitest
+(limite documentée par Next) : ils sont couverts par les tests E2E.
+
+### Commandes
+
+Tout passe par le `Makefile` (`make help`), et tout tourne dans Docker :
+rien à installer sur la machine, mêmes commandes en local et en CI.
+
+| Commande | Suite | Services démarrés | Durée mesurée¹ |
+| --- | --- | --- | --- |
+| `make test-api-unit` | API, unitaires (12 tests) | aucun | 2,1 s |
+| `make test-front-unit` | Front, unitaires (4 tests) | aucun | 1,3 s |
+| `make test-unit` | Tous les unitaires (API et front en parallèle) | aucun | 2,7 s |
+| `make test-api-integration` | API, intégration (1 test) | base de test | 7,9 s (base arrêtée) / 1,9 s (base démarrée) |
+| `make test-front-components` | Front, composants (5 tests) | aucun | 2,1 s |
+| `make test-front` | Front, unitaires et composants (un seul passage de Vitest) | aucun | 2,2 s |
+| `make test-e2e` | E2E (1 test) | base, API, front | 28 s |
+| `make test` | Toute la suite fonctionnelle, hors charge (unitaires, intégration et composants en parallèle, puis E2E) | base, API, front | 33 à 44 s |
+| `make test-all` | Absolument tout : suite fonctionnelle, puis charge | base, API, front, API release | ~80 s (+ ~1 min 15 si le code de l'API a changé : voir ci-dessous) |
+| `make test-perf` | Charge (k6, 20 s de charge) | base, API release | 36 à 41 s (+ ~1 min 15 si le code de l'API a changé) |
+| `make coverage-api` | Couverture API (unitaires + intégration) | base de test | 4 à 9 s (2 min 30 au premier lancement : compilation instrumentée) |
+| `make coverage-front` | Couverture front (unitaires + composants) | aucun | 3,4 s |
+| `make test-deps` | Installe les dépendances des tests (CI) | | |
+| `make test-env-down` | Arrête l'environnement de test (tout est effacé) | | |
+
+¹ Commande complète (démarrage des conteneurs compris), dépendances déjà
+compilées et images déjà téléchargées, sur la machine de dev. Premier
+lancement : compilation (API de test, `cargo-llvm-cov`, API en release) et
+téléchargement des images Playwright (~1,5 Go) et k6 en plus. **Charge** :
+l'API est recompilée en release (LTO complet, ~1 min 15) à chaque fois que
+son code a changé depuis le dernier lancement.
+
+Les suites sont indépendantes : `make test-unit` et `make test` lancent en
+parallèle celles qui peuvent l'être (sorties regroupées par suite). Pour
+itérer sur un test précis, la commande sous-jacente s'utilise directement,
+par exemple :
+
+```bash
+docker compose -f compose.test.yaml run --rm -T api-test cargo test --test api pictures
+docker compose -f compose.test.yaml run --rm --no-deps -T front-test pnpm vitest run multi-picture
+ipnpm test:watch          # Vitest en mode watch, dans le conteneur de dev du front
+```
+
+### Environnement de test
+
+`compose.test.yaml` est un **projet Docker séparé** (`kdo-shop-test`) :
+réseau, base et fichiers à lui. Il ne touche jamais aux données de dev.
+
+- **`database-test`** : PostgreSQL 18 **en mémoire** (tmpfs), `fsync`,
+  `synchronous_commit` et `full_page_writes` désactivés. Beaucoup plus
+  rapide, et sans importance pour des données jetables. Effacée à l'arrêt.
+- **`api-test`** : l'API (build debug) sur cette base, pour les tests E2E.
+  Ses fichiers (`/app/media`) sont en mémoire (tmpfs). Elle sert aussi de
+  conteneur pour `cargo test` (`run --rm` : conteneur jetable).
+- **`front-test`** : `next dev` relié à `api-test`. Son `.next` est en
+  mémoire : aucun conflit avec le serveur de dev, aucun cache d'un
+  lancement précédent.
+- **`e2e`** : l'image officielle Playwright (navigateurs inclus). Elle
+  partage le réseau de `front-test` : le navigateur ouvre
+  `http://localhost:3000`, la seule origine qu'accepte `next dev` (pas de
+  `allowedDevOrigins` à configurer).
+- **`api-perf`** : l'API en **release** (LTO) sur un catalogue de 20 000
+  produits, pour k6 uniquement.
+- **`k6`** : l'image officielle k6.
+
+Variables : `.env.test`, versionné (aucune valeur secrète : base jetable,
+secret JWT de test). `USER_UID`/`USER_GID` viennent du Makefile (`id -u`),
+pour que les fichiers créés appartiennent à l'utilisateur courant.
+
+**Aucune recompilation inutile** : les volumes de cache du dev (compilation
+Rust, crates, store pnpm) sont partagés (`external`, créés par le Makefile
+s'ils n'existent pas, en CI par exemple). Les images Docker sont les mêmes
+que celles du dev.
+
+### Isolation des données
+
+- **API, intégration** : `#[sqlx::test]` crée une **base par test**
+  (`_sqlx_test_…`, migrations appliquées) sur le serveur de test, puis la
+  supprime. Les tests sont indépendants et tournent en parallèle. Chaque
+  test a son propre dossier de fichiers (dossier temporaire supprimé à la
+  fin), et son administrateur (créé, puis connecté par la vraie route
+  `/auth/login`).
+- **E2E** : avant chaque lancement, le catalogue et les fichiers d'`api-test`
+  sont remis à l'état des fixtures (déterministes), et `front-test` est
+  redémarré (cache Next vide). Les tests s'appuient sur ces données connues.
+- **Charge** : `api-perf` régénère son catalogue à chaque lancement. Il
+  utilise la même base que les E2E : ne pas lancer les deux en même temps
+  (les E2E remettent de toute façon leurs données en place au lancement
+  suivant).
+- Aucun service externe pour l'instant. Les futurs (paiement, emails…)
+  devront être simulés dans les tests.
+
+### Couverture de code
+
+| Commande | Outil | Rapports |
+| --- | --- | --- |
+| `make coverage-api` | `cargo-llvm-cov` (instrumentation LLVM, installé dans l'image) | `api/application/coverage/html/index.html`, `coverage/lcov.info`, résumé dans la console |
+| `make coverage-front` | Vitest + `@vitest/coverage-v8` | `front/application/coverage/index.html`, `coverage/lcov.info`, résumé dans la console |
+
+Le format LCOV est celui qu'attendent les outils de CI (Codecov, SonarQube,
+commentaires de PR…). La couverture des tests E2E n'est pas mesurée. La
+couverture sert à repérer le code non testé, pas à viser un pourcentage.
+
+- Côté API, les outils de lancement (`src/bin/` : fixtures, `src/main.rs`)
+  sont exclus du calcul. La compilation instrumentée est **incrémentale**
+  (`--no-clean`, seules les mesures précédentes sont effacées) : 4 à 9 s au
+  lieu de plusieurs minutes. Si un rapport semble incohérent après un gros
+  changement (fichier supprimé…), repartir de zéro :
+  `docker compose -f compose.test.yaml run --rm --no-deps -T api-test cargo llvm-cov clean --workspace`.
+- Point de départ mesuré : API 41,5 % des lignes (dont la crate `media`
+  bien couverte, ~90 % sur le rangement et le pipeline), front 6,8 %. La
+  couverture du code existant fait l'objet de la prochaine tâche.
+
+### Écrire un test
+
+- **Rust, unitaire** : `#[cfg(test)] mod tests` dans le fichier testé
+  (exemples : `crates/media/src/sharding.rs`).
+- **API, intégration** : un fichier par domaine dans
+  `api/application/tests/api/` (ex. `pictures.rs`), déclaré dans
+  `tests/api/main.rs`. Un seul binaire de test pour tous : compilé et lié
+  une fois. Outils dans `tests/api/support/` : `TestApp::new(db)` (l'API
+  complète), `admin_token()`, `send_json`, `send_files` (multipart), `png`.
+
+  ```rust
+  #[sqlx::test]
+  async fn mon_test(db: PgPool) {
+      let app = TestApp::new(db);
+      let token = app.admin_token().await;
+      let response = send_json(&app.router, Method::GET, "/admin/products", Some(&token), None).await;
+      assert_eq!(response.status, StatusCode::OK);
+  }
+  ```
+
+  Tester par HTTP ce qu'observe un client (statuts, JSON, fichiers servis),
+  pas les détails internes : les tests survivent aux refactorisations.
+- **Front** : `*.test.ts` (fonction pure) ou `*.test.tsx` (composant) à côté
+  du fichier testé. Pour les composants, requêtes par rôle et nom
+  accessible (`getByRole("button", { name: … })`) et `userEvent`.
+- **E2E** : `e2e/tests/*.spec.ts`, sur les données des fixtures. Pas
+  d'attente fixe (`waitForTimeout`) : les assertions de Playwright
+  attendent d'elles-mêmes.
+- **Charge** : `perf/*.js` (k6), avec des seuils (`thresholds`) : la
+  commande échoue si l'un d'eux est dépassé.
+- **Non-régression** : un test qui reproduit un bug doit échouer sans la
+  correction. Le premier test d'intégration (`pictures.rs`) en est un : il
+  reproduit le bug des positions en double, vérifié en réintroduisant
+  l'ancien code (échec 3 fois sur 3).
+
+### CI (GitHub Actions, à venir)
+
+L'infrastructure est prête pour une CI sous Linux avec Docker :
+
+- Commandes non interactives (`run -T`), code de sortie ≠ 0 en cas
+  d'échec, configuration par variables d'environnement (`.env.test`
+  versionné, `CI=true` active les rapports JUnit et HTML de Playwright dans
+  `e2e/results/` et `e2e/report/`).
+- Étapes : `make test-deps`, puis `make test-unit`,
+  `make test-api-integration`, `make test-front-components`, et `make
+  coverage` pour les rapports LCOV. `make test-e2e` est possible (~30 s une
+  fois l'image Playwright en cache).
+- **Limites à prévoir** :
+  - `compose.yaml` (dev) n'est pas versionné, mais `compose.test.yaml` ne
+    dépend pas de lui.
+  - Les caches (volumes Docker de compilation et de paquets) sont vides sur
+    un runner neuf : chaque pipeline recompile tout (plusieurs minutes),
+    construit les images (dont `cargo-llvm-cov`) et les retélécharge.
+    Choix assumé : pas de cache CI à maintenir.
+  - Les tests de charge sont à lancer sur une machine dédiée et stable :
+    sur un runner partagé, les durées varient trop pour des seuils fiables.
+
 ## Règles de performance
 
 Ces règles comptent bien plus que le choix des bibliothèques :
@@ -1029,6 +1218,13 @@ Côté front :
 - **Vignettes `product_card` générées à l'upload**, et à la demande si
   absentes. Photos servies avec un cache d'un an (`immutable`).
 - **Clippy** dans l'image de dev de l'API (`iclippy`) : zéro avertissement.
+- **Tests** : `Makefile` comme point d'entrée, environnement de test Docker
+  séparé et versionné (`compose.test.yaml`, `.env.test`). `#[sqlx::test]` +
+  tower `oneshot` pour l'API (vraie base, sans serveur HTTP), Vitest +
+  Testing Library pour le front, Playwright pour les E2E, k6 pour la
+  charge. Couverture : `cargo-llvm-cov` et `@vitest/coverage-v8` (LCOV).
+- **Construction du routeur extraite dans `api::app::router`**, pour que les
+  tests d'intégration appellent l'API complète en mémoire.
 - **Fichiers uploadés dans `media/` à la racine**, hors du code, montés dans
   le conteneur de l'api (bind mount) : même fonctionnement en dev et en
   prod, où ils survivent aux déploiements.

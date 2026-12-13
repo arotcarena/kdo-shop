@@ -13,6 +13,11 @@ RUN groupadd --gid ${USER_GID} dev \
 # comme la toolchain de l'image (dans /usr/local/rustup)
 RUN rustup component add clippy
 
+# Couverture de code des tests (`cargo llvm-cov`) : instrumentation LLVM.
+# Compilé une fois ici, mis en cache dans une couche de l'image.
+RUN rustup component add llvm-tools-preview \
+    && cargo install cargo-llvm-cov --locked --version 0.9.4
+
 # Les artefacts de compilation vont hors du bind mount (dans un volume nommé)
 ENV CARGO_TARGET_DIR=/cargo-target
 
