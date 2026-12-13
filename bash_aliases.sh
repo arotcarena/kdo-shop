@@ -19,3 +19,5 @@ alias ipnpm="docker compose exec front pnpm"
 alias iclippy="docker compose exec api cargo clippy --workspace --all-targets"
 
 alias ilint="ipnpm lint"
+
+ici
