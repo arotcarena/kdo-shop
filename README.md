@@ -1170,7 +1170,7 @@ commandes qu'en local) :
 
 | Job | Commandes | Ce qui est vérifié |
 | --- | --- | --- |
-| `quality` | `make test-deps-front`, `make lint` | Clippy sur toute l'API, tests compris (`-D warnings` : un avertissement fait échouer) et ESLint |
+| `quality` | `make test-deps-front`, puis deux étapes : `make lint-api` (Clippy) et `make lint-front` (ESLint, jouée même si Clippy échoue) | Clippy sur toute l'API, tests compris (`-D warnings` : un avertissement fait échouer) et ESLint |
 | `tests` | `make test-deps`, `make test` | Unitaires, intégration, composants, puis E2E. En cas d'échec, le rapport Playwright est joint au run (artefact `e2e-report`, gardé 7 jours) |
 
 - Un nouveau push sur la même branche annule la vérification en cours.
@@ -1180,6 +1180,11 @@ commandes qu'en local) :
 - **Aucun cache entre deux pipelines** (choix assumé : rien à maintenir).
   Chaque run reconstruit les images de test (dont `cargo-llvm-cov`) et
   recompile l'API : compter plusieurs minutes par job.
+- `make test` télécharge les crates (`cargo fetch`) **avant** de lancer en
+  parallèle les tests unitaires et d'intégration de l'API : les deux
+  conteneurs partagent le cache des crates mais pas le verrou de cargo, et
+  sur un cache vide (CI) ils décompressaient la même crate en même temps
+  (`failed to unpack package … File exists`).
 - **Rendre le passage obligatoire** (une fois, dans GitHub) : Settings →
   Branches (ou Rules → Rulesets) → règle sur `main` → *Require a pull
   request before merging* et *Require status checks to pass*, avec les

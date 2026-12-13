@@ -51,6 +51,10 @@ test-all: ## Absolument tout : suite fonctionnelle puis charge (après, pas en m
 	$(MAKE) --no-print-directory test-perf
 
 test: ## Toute la suite fonctionnelle (unitaires, intégration, composants, E2E), hors charge
+	@# Crates téléchargées AVANT les deux cargo en parallèle : ils partagent le
+	@# cache des crates, mais pas le verrou de cargo (hors du volume). Sur un
+	@# cache vide (CI), ils décompresseraient la même crate en même temps.
+	$(API_ALONE) cargo fetch --locked
 	$(PARALLEL) test-api-unit test-front-unit test-api-integration test-front-components
 	$(MAKE) --no-print-directory test-e2e
 
