@@ -112,7 +112,7 @@ test-deps-front: ## Dépendances du front (lint, tests Vitest)
 	$(FRONT) pnpm install --frozen-lockfile
 
 test-deps-e2e: ## Dépendances des tests E2E (Playwright)
-	$(TEST) run --rm --no-deps -T --entrypoint "" e2e npm ci --no-audit --no-fund
+	$(TEST) run --rm --no-deps -T --entrypoint "" e2e-deps npm ci --no-audit --no-fund
 
 test-env-down: ## Arrête l'environnement de test (base et fichiers de test effacés)
 	$(TEST) down --remove-orphans

@@ -1061,7 +1061,10 @@ réseau, base et fichiers à lui. Il ne touche jamais aux données de dev.
 - **`e2e`** : l'image officielle Playwright (navigateurs inclus). Elle
   partage le réseau de `front-test` : le navigateur ouvre
   `http://localhost:3000`, la seule origine qu'accepte `next dev` (pas de
-  `allowedDevOrigins` à configurer).
+  `allowedDevOrigins` à configurer). Ses dépendances (`npm ci`) sont
+  installées par **`e2e-deps`**, même image sans le réseau de `front-test`
+  (qui n'a pas besoin de tourner) : sinon `make test-deps` échoue sur un
+  environnement neuf, comme en CI.
 - **`api-perf`** : l'API en **release** (LTO) sur un catalogue de 20 000
   produits, pour k6 uniquement.
 - **`k6`** : l'image officielle k6.

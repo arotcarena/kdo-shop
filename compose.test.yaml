@@ -28,6 +28,16 @@ x-api: &api
     database-test:
       condition: service_healthy
 
+# Conteneur Playwright (image officielle, navigateurs inclus)
+x-e2e: &e2e
+  image: mcr.microsoft.com/playwright:v1.66.0-noble
+  env_file: .env.test
+  user: "${USER_UID:-1000}:${USER_GID:-1000}"
+  init: true
+  working_dir: /e2e
+  volumes:
+    - ./e2e:/e2e
+
 x-api-healthcheck: &api-healthcheck
   # Pas de curl dans l'image : requête HTTP en bash
   test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /health HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
@@ -96,15 +106,16 @@ services:
   # Navigateurs Playwright. Partage le réseau de front-test : le navigateur
   # ouvre http://localhost:3000, la seule origine acceptée par `next dev`.
   e2e:
-    image: mcr.microsoft.com/playwright:v1.66.0-noble
-    env_file: .env.test
-    user: "${USER_UID:-1000}:${USER_GID:-1000}"
-    init: true
+    <<: *e2e
     ipc: host
     network_mode: service:front-test
-    working_dir: /e2e
-    volumes:
-      - ./e2e:/e2e
+
+  # Installation des dépendances E2E (make test-deps-e2e) : même image, mais
+  # sans le réseau de front-test, qui n'a pas besoin de tourner pour un npm ci.
+  # Profil : jamais démarré par un `up`, seulement par `run`.
+  e2e-deps:
+    <<: *e2e
+    profiles: [tools]
 
   # Tests de charge
   k6:
